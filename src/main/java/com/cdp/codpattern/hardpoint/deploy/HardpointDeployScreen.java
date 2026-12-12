@@ -50,16 +50,19 @@ final class HardpointDeployScreen extends Screen {
         boolean edit = view.editable();
         if (bound()) {
             button(mapArrows - 67, 27, 64, text("new_map"), () -> send(Action.NEW_MAP, ""), !view.pending());
-            var fields = List.of(Field.RED, Field.BLUE, Field.ZONE, Field.EXIT);
+            var fields = List.of(Field.RED, Field.BLUE, Field.DYNAMIC, Field.ZONE, Field.EXIT);
             int slot = (inner + 2) / fields.size();
             for (int i = 0; i < fields.size(); i++) {
                 Field f = fields.get(i);
                 int at = slot * i;
                 var label = f.label().copy();
                 if (f == Field.RED || f == Field.BLUE) label.append(" " + (f == Field.RED ? view.red() : view.blue()));
+                if (f == Field.DYNAMIC) label.append(" " + view.dynamic());
                 if (f == Field.ZONE) label.append(" " + view.zones().size());
-                button(at, 50, i == 3 ? inner - at : slot - 2, label, () -> send(Action.FIELD, f.name()),
-                        edit && !view.pending() && f != view.field());
+                int buttonWidth = i == fields.size() - 1 ? inner - at : slot - 2;
+                var fitted = Component.literal(GuiTextHelper.ellipsize(font, label.getString(), buttonWidth - 8));
+                button(at, 50, buttonWidth, fitted, () -> send(Action.FIELD, f.name()),
+                        edit && !view.pending() && f != view.field()).setTooltip(Tooltip.create(label));
             }
         }
         if (zone()) {
@@ -95,11 +98,12 @@ final class HardpointDeployScreen extends Screen {
                 case ZONE -> storedZone();
                 case RED -> view.red() > 0;
                 case BLUE -> view.blue() > 0;
+                case DYNAMIC -> view.dynamic() > 0;
                 case EXIT -> view.exit();
                 default -> false;
             };
             int at = zone() ? slot : 0;
-            button(at, row, slot - 2, text(confirm ? "confirm" : view.field() == Field.RED || view.field() == Field.BLUE
+            button(at, row, slot - 2, text(confirm ? "confirm" : view.field().spawn()
                     ? "remove_last" : "remove"), () -> {
                 if (confirm) send(Action.DELETE, "");
                 else { confirm = true; rebuildWidgets(); }

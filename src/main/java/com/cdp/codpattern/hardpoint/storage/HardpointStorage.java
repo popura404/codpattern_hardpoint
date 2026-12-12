@@ -47,7 +47,8 @@ public final class HardpointStorage implements ModeMapMutationProvider {
 
     public record MapData(int schemaVersion, String gameType, String mapName, ResourceLocation levelName,
                           AreaData areaData, Optional<SpawnPointData> matchEndTeleportPoint,
-                          List<SpawnPointData> redSpawns, List<SpawnPointData> blueSpawns, List<HardpointZone> zones) {
+                          List<SpawnPointData> redSpawns, List<SpawnPointData> blueSpawns,
+                          Optional<List<SpawnPointData>> dynamicSpawns, List<HardpointZone> zones) {
         public static final Codec<MapData> CODEC = RecordCodecBuilder.create(i -> i.group(
                 Codec.INT.fieldOf("schemaVersion").forGetter(MapData::schemaVersion),
                 Codec.STRING.fieldOf("gameType").forGetter(MapData::gameType),
@@ -57,6 +58,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 optional("matchEndTeleportPoint", SpawnPointData.CODEC).forGetter(MapData::matchEndTeleportPoint),
                 SpawnPointData.CODEC.listOf().fieldOf("redSpawns").forGetter(MapData::redSpawns),
                 SpawnPointData.CODEC.listOf().fieldOf("blueSpawns").forGetter(MapData::blueSpawns),
+                optional("dynamicSpawns", SpawnPointData.CODEC.listOf()).forGetter(MapData::dynamicSpawns),
                 HardpointZone.CODEC.listOf().fieldOf("zones").forGetter(MapData::zones)
         ).apply(i, MapData::new));
 
@@ -66,16 +68,22 @@ public final class HardpointStorage implements ModeMapMutationProvider {
             var name = MapNameValidation.validate(mapName);
             if (!name.valid() || !name.normalized().equals(mapName))
                 throw new IllegalArgumentException("Invalid map name");
-            var deployment = new HardpointDeployment(redSpawns, blueSpawns, zones, matchEndTeleportPoint);
+            var deployment = new HardpointDeployment(redSpawns, blueSpawns,
+                    dynamicSpawns.isPresent() ? dynamicSpawns.get() : legacySpawns(redSpawns, blueSpawns), zones, matchEndTeleportPoint);
             deployment.validateBounds(levelName, areaData);
             redSpawns = deployment.redSpawns();
             blueSpawns = deployment.blueSpawns();
+            dynamicSpawns = Optional.of(deployment.dynamicSpawns());
             zones = deployment.zones();
             matchEndTeleportPoint = deployment.endPoint();
         }
 
         private HardpointDeployment deployment() {
-            return new HardpointDeployment(redSpawns, blueSpawns, zones, matchEndTeleportPoint);
+            return new HardpointDeployment(redSpawns, blueSpawns, dynamicSpawns.orElseThrow(), zones, matchEndTeleportPoint);
+        }
+
+        private static List<SpawnPointData> legacySpawns(List<SpawnPointData> red, List<SpawnPointData> blue) {
+            return Stream.concat(red.stream(), blue.stream()).toList();
         }
 
         private HardpointMap instantiate(ServerLevel level) {
@@ -139,7 +147,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 : ((MapData) payload).deployment();
         return new MapData(SCHEMA_VERSION, common.gameType(), common.mapName(),
                 ResourceLocation.parse(common.levelName()), common.areaData(), config.endPoint(),
-                config.redSpawns(), config.blueSpawns(), config.zones())
+                config.redSpawns(), config.blueSpawns(), Optional.of(config.dynamicSpawns()), config.zones())
                 .instantiate(level);
     }
 
@@ -184,7 +192,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
     private static MapData data(HardpointMap map, HardpointDeployment config) {
         return new MapData(SCHEMA_VERSION, HardpointAddon.GAME_TYPE, map.getMapName(),
                 map.getServerLevel().dimension().location(), map.getMapArea(), config.endPoint(),
-                config.redSpawns(), config.blueSpawns(), config.zones());
+                config.redSpawns(), config.blueSpawns(), Optional.of(config.dynamicSpawns()), config.zones());
     }
 
     @Override

@@ -30,7 +30,8 @@ import java.util.WeakHashMap;
 
 final class HardpointEditor {
     enum Field {
-        BOUNDS, RED, BLUE, ZONE, EXIT;
+        BOUNDS, RED, BLUE, ZONE, EXIT, DYNAMIC;
+        boolean spawn() { return this == RED || this == BLUE || this == DYNAMIC; }
         boolean paired() { return this == BOUNDS || this == ZONE; }
         Component label() { return text("field_" + name().toLowerCase(Locale.ROOT)); }
     }
@@ -202,6 +203,7 @@ final class HardpointEditor {
         if (action != Action.SAVE && action != Action.DELETE && action != Action.UP && action != Action.DOWN) return text("stale");
         var red = new ArrayList<>(data.redSpawns());
         var blue = new ArrayList<>(data.blueSpawns());
+        var dynamic = new ArrayList<>(data.dynamicSpawns());
         var zones = new ArrayList<>(data.zones());
         var end = data.endPoint();
         int index = d.index;
@@ -230,7 +232,12 @@ final class HardpointEditor {
                     : Optional.<SpawnPointData>empty();
             if (d.field == Field.EXIT) end = point;
             else {
-                var list = d.field == Field.RED ? red : blue;
+                var list = switch (d.field) {
+                    case RED -> red;
+                    case BLUE -> blue;
+                    case DYNAMIC -> dynamic;
+                    default -> throw new IllegalStateException("Not a spawn field");
+                };
                 if (point.isEmpty()) {
                     if (!list.isEmpty()) list.remove(list.size() - 1);
                 } else {
@@ -239,7 +246,7 @@ final class HardpointEditor {
                 }
             }
         }
-        HardpointStorage.update(p, map, d.version, new HardpointDeployment(red, blue, zones, end));
+        HardpointStorage.update(p, map, d.version, new HardpointDeployment(red, blue, dynamic, zones, end));
         d.version = map.deploymentVersion();
         d.zoneIndex(index, map.deployment());
         d.clearPicks();
@@ -256,7 +263,7 @@ final class HardpointEditor {
         String error = problem(d, map);
         return new HardpointView(d.session, d.mapName, d.field, d.index, d.input,
                 data.zones().stream().map(HardpointZone::name).toList(), data.redSpawns().size(), data.blueSpawns().size(),
-                data.endPoint().isPresent(), Optional.ofNullable(d.first), Optional.ofNullable(d.second),
+                data.dynamicSpawns().size(), data.endPoint().isPresent(), Optional.ofNullable(d.first), Optional.ofNullable(d.second),
                 error == null, error == null ? d.feedback : text(error));
     }
     static Component text(String key, Object... args) { return Component.translatable(HardpointDeployment.PREFIX + key, args); }

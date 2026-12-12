@@ -17,6 +17,9 @@ import com.cdp.codpattern.network.match.GamePhasePacket;
 import com.mojang.logging.LogUtils;
 import com.phasetranscrystal.fpsmatch.core.data.AreaData;
 import com.phasetranscrystal.fpsmatch.core.data.SpawnPointData;
+import com.phasetranscrystal.fpsmatch.core.data.SpawnPointKind;
+import com.phasetranscrystal.fpsmatch.core.data.SpawnSelectionReason;
+import com.phasetranscrystal.fpsmatch.core.data.TeamSpawnProfile;
 import com.phasetranscrystal.fpsmatch.core.map.BaseMap;
 import com.phasetranscrystal.fpsmatch.core.map.EndTeleportMap;
 import net.minecraft.server.level.ServerLevel;
@@ -73,12 +76,18 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
         if (deployment.equals(value)) return;
         if (!match.waiting()) throw new IllegalStateException("The match layout is locked");
         for (var team : getMapTeams().getTeams()) {
-            team.setAllSpawnPointData(team.name.equals("red") ? value.redSpawns() : value.blueSpawns());
+            var openingSpawns = team.name.equals("red") ? value.redSpawns() : value.blueSpawns();
+            team.setSpawnProfile(new TeamSpawnProfile(openingSpawns, value.dynamicSpawns()));
             team.clearPlayerSpawnPointAssignments();
         }
         deployment = value;
         deploymentVersion = UUID.randomUUID();
         match.clearReady();
+    }
+
+    @Override protected SpawnPointKind resolveSpawnPointKind(SpawnSelectionReason reason) {
+        return reason == SpawnSelectionReason.RESPAWN ? SpawnPointKind.DYNAMIC_CANDIDATE
+                : SpawnPointKind.INITIAL;
     }
 
     RoomTerminationService termination() { return RoomTerminationService.get(getServerLevel().getServer()); }

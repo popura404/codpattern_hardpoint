@@ -11,6 +11,7 @@ import com.cdp.codpattern.app.match.port.ModeRoomReadPort;
 import com.cdp.codpattern.app.match.port.TeamRoomPort;
 import com.cdp.codpattern.app.match.runtime.termination.ModeForceEndHandler;
 import com.cdp.codpattern.app.tdm.service.TeamBalanceService;
+import com.cdp.codpattern.config.storage.ServerMapStorage;
 import com.cdp.codpattern.fpsmatch.room.CodTdmRoomManager;
 import com.phasetranscrystal.fpsmatch.core.FPSMCore;
 import com.phasetranscrystal.fpsmatch.core.data.AreaData;
@@ -60,6 +61,7 @@ final class HardpointRoom implements ModeRoomReadPort, ModeRoomLifecyclePort, Te
         if (team.isEmpty()) return JoinRoomResult.failure(roomId(), "TEAM_FULL", "");
         if (!hasTeam(team.get())) return JoinRoomResult.failure(roomId(), "TEAM_NOT_FOUND", "");
         if (isTeamFull(team.get())) return JoinRoomResult.failure(roomId(), "TEAM_FULL", "");
+        if (!ServerMapStorage.canUse(gameType())) return JoinRoomResult.failure(roomId(), "STORAGE_LOCKED", "");
         return JoinRoomResult.success(roomId(), "OK");
     }
 

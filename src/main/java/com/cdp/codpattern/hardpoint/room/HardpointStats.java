@@ -11,7 +11,7 @@ final class HardpointStats {
     private static final class Player {
         final String name;
         final String team;
-        int kills, deaths, holdTicks;
+        int kills, deaths, holdTicks, streak, maxStreak;
         Player(String name, String team) {
             this.name = name;
             this.team = team;
@@ -27,8 +27,12 @@ final class HardpointStats {
         Player target = players.get(victim);
         if (target == null) return;
         target.deaths++;
+        target.streak = 0;
         Player attacker = players.get(killer);
-        if (attacker != null && !attacker.team.equals(target.team)) attacker.kills++;
+        if (attacker != null && !attacker.team.equals(target.team)) {
+            attacker.kills++;
+            attacker.maxStreak = Math.max(attacker.maxStreak, ++attacker.streak);
+        }
     }
     void addHoldTimes(Map<String, ModePlayerValue> values) {
         players.forEach((id, p) -> values.put("hold." + id, ModePlayerValue.ofInt(p.holdTicks / 20)));
@@ -42,7 +46,7 @@ final class HardpointStats {
             PlayerInfo row = online.get(id);
             if (row == null && !includeDeparted) return;
             teams.get(p.team).add(new PlayerInfo(id, p.name, row != null && row.isReady(), p.kills, p.deaths,
-                    0, row != null && row.isAlive(), false, row == null ? -1 : row.pingMs()));
+                    p.maxStreak, row != null && row.isAlive(), false, row == null ? -1 : row.pingMs()));
         });
         var order = Comparator.<PlayerInfo>comparingInt(p -> players.get(p.uuid()).holdTicks / 20).reversed()
                 .thenComparing(Comparator.comparingInt(PlayerInfo::kills).reversed())

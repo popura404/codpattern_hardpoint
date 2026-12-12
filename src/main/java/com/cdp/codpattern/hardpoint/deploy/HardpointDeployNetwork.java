@@ -15,7 +15,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 final class HardpointDeployNetwork {
-    private static final String VERSION = "1";
+    private static final String VERSION = "2";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             ResourceLocation.fromNamespaceAndPath(HardpointAddon.MOD_ID, "deployment"),
             () -> VERSION, VERSION::equals, VERSION::equals);

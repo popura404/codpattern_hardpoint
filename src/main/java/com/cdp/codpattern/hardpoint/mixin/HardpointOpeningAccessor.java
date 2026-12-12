@@ -10,4 +10,10 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface HardpointOpeningAccessor {
     @Invoker("renderCountdownOverlay")
     void hardpoint$renderOpening(GuiGraphics graphics, Font font, int width, int height);
+
+    @Invoker("renderThrowableSlots")
+    void hardpoint$renderThrowables(GuiGraphics graphics, Font font, int width, int height);
+
+    @Invoker("renderKillFeed")
+    void hardpoint$renderKillFeed(GuiGraphics graphics, Font font, int width, int scoreY);
 }

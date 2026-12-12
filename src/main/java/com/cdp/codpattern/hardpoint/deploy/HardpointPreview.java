@@ -54,6 +54,7 @@ public enum HardpointPreview implements ModeHeldToolPreviewContributor {
             }
             spawns(p, key, HardpointEditor.Field.RED, layout.redSpawns(), 0xFFF39595);
             spawns(p, key, HardpointEditor.Field.BLUE, layout.blueSpawns(), 0xFF93B8F3);
+            spawns(p, key, HardpointEditor.Field.DYNAMIC, layout.dynamicSpawns(), 0xFFF4CE77);
             layout.endPoint().filter(point -> point.getDimension().equals(p.level().dimension())).ifPresent(point ->
                     point(p, key + "exit", HardpointEditor.Field.EXIT.label(), 0xFF9CD3B4, point.getPosition(), point.getYaw()));
         }

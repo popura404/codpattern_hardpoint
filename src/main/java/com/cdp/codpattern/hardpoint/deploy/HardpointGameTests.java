@@ -97,8 +97,12 @@ public final class HardpointGameTests {
             test.assertTrue(view.zones().equals(List.of("Bridge", "Courtyard")), "Moving a zone must change rotation order");
             setSpawn(red, "RED", home.offset(1, 0, 1));
             setSpawn(red, "BLUE", home.offset(6, 0, 1));
+            BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
+            setSpawn(red, "DYNAMIC", westRespawn);
+            setSpawn(red, "DYNAMIC", eastRespawn);
             var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
             test.assertTrue(original.deployment().problems(original).isEmpty(), "Drawn map must pass deployment checks");
+            test.assertTrue(original.deployment().dynamicSpawns().size() == 2, "Tool keeps a separate shared respawn pool");
             core.unregisterMap(original);
             HardpointStorage.INSTANCE.retire(original);
             core.getFPSMDataManager().readData();
@@ -207,9 +211,16 @@ public final class HardpointGameTests {
             ticks.advance(59);
             test.assertTrue(red.isSpectator() && ticks.score(red) == 58 && ticks.score(blue) == 0,
                     "Elimination and a spectating player on the point must award no objective points");
+            level.setBlockAndUpdate(westRespawn, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(eastRespawn, Blocks.STONE.defaultBlockState());
             ticks.advance(1);
-            test.assertTrue(!red.isSpectator() && "tacz:m4a1".equals(red.getInventory().getItem(0).getOrCreateTag().getString("GunId")),
-                    "On respawn the room must issue the newly selected CDP backpack");
+            test.assertTrue(red.isSpectator() && room.isPlayingPhase(), "Blocked spawn candidates must not end the match");
+            level.setBlockAndUpdate(eastRespawn, Blocks.AIR.defaultBlockState());
+            ticks.advance(20);
+            test.assertTrue(!red.isSpectator() && red.blockPosition().equals(eastRespawn)
+                    && "tacz:m4a1".equals(red.getInventory().getItem(0).getOrCreateTag().getString("GunId")),
+                    "A respawn uses a shared safe point and issues the newly selected CDP backpack");
+            level.setBlockAndUpdate(westRespawn, Blocks.AIR.defaultBlockState());
             // Finish through the real map tick port using the configured, cyclic order.
             for (int tick = 0; tick < 4000 && ticks.phase(red).equals("PLAYING"); tick++) {
                 var snapshot = map.roomHandle().runtimeStatePort().orElseThrow().runtimeStateSnapshot(red);

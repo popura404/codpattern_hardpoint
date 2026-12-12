@@ -7,6 +7,8 @@ import com.cdp.codpattern.app.match.port.*;
 import com.cdp.codpattern.app.match.runtime.ready.DefaultReadyStateService;
 import com.cdp.codpattern.app.match.runtime.vote.RoomVoteEngine.FailureReason;
 import com.cdp.codpattern.app.tdm.service.CombatRegenService;
+import com.cdp.codpattern.app.tdm.model.TdmGamePhase;
+import com.cdp.codpattern.app.tdm.service.KillFeedService;
 import com.cdp.codpattern.app.tdm.service.PhaseStateMachine;
 import com.cdp.codpattern.app.tdm.service.TdmSettlementTiming;
 import com.cdp.codpattern.app.tdm.service.WarmupMovementLockService;
@@ -21,6 +23,7 @@ import com.cdp.codpattern.hardpoint.storage.HardpointZone;
 import com.cdp.codpattern.network.match.CountdownPacket;
 import com.cdp.codpattern.network.match.GamePhasePacket;
 import com.mojang.logging.LogUtils;
+import com.phasetranscrystal.fpsmatch.core.data.SpawnSelectionReason;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
@@ -46,6 +49,7 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
     final HardpointStats stats = new HardpointStats();
     private final Set<UUID> alive = new HashSet<>();
     private final Map<UUID, Integer> respawns = new HashMap<>();
+    private final HardpointRespawns spawnChoices = new HardpointRespawns();
     private final Map<UUID, Integer> regen = new HashMap<>();
     private UUID generation;
     private Phase phase = Phase.WAITING;
@@ -170,7 +174,8 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
         if (phaseTicks == 0) {
             map.getMapTeams().getTeams().forEach(team -> team.randomSpawnPoints());
             for (var player : players) {
-                spawn(player);
+                if (!spawn(player, SpawnSelectionReason.ROUND_START))
+                    throw new IllegalStateException("No safe opening spawn for " + player.getScoreboardName());
                 WarmupMovementLockService.lock(player);
             }
             enterPhase(Phase.WARMUP, PhaseStateMachine.PREPARE_DURATION_TICKS, players);
@@ -199,13 +204,15 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
             ThrowableInventoryService.abortSession(p, true);
         }
     }
-    private void spawn(ServerPlayer player) {
+    private boolean spawn(ServerPlayer player, SpawnSelectionReason reason) {
         closeSessions(player);
         player.stopRiding();
         player.setCamera(player);
         player.setGameMode(GameType.ADVENTURE);
-        if (player.isSpectator() || !map.teleportPlayerToRoundStartPoint(player))
-            throw new IllegalStateException("No safe spawn for " + player.getScoreboardName());
+        if (player.isSpectator() || !teleportForSpawn(player, reason)) {
+            player.setGameMode(GameType.SPECTATOR);
+            return false;
+        }
         player.setHealth(player.getMaxHealth());
         player.getFoodData().setFoodLevel(20);
         player.clearFire();
@@ -218,6 +225,27 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
         map.termination().registerRoundInventory(player);
         BackpackDistributor.distributeBackpackItemsSilently(player);
         alive.add(player.getUUID());
+        return true;
+    }
+
+    private boolean teleportForSpawn(ServerPlayer player, SpawnSelectionReason reason) {
+        if (reason != SpawnSelectionReason.RESPAWN) return map.teleportPlayerToSpawnPoint(player, reason);
+        var playerTeam = map.getMapTeams().getTeamByPlayer(player).orElse(null);
+        if (playerTeam == null) return false;
+        var living = members().stream().filter(other -> other != player && other.isAlive() && !other.isSpectator()
+                && other.level() == player.level() && alive.contains(other.getUUID())).toList();
+        var friends = living.stream().filter(other -> playerTeam.name.equals(team(other))).toList();
+        var enemies = living.stream().filter(other -> !playerTeam.name.equals(team(other))).toList();
+        var hill = rules == null || openingTicks > 0 ? null
+                : map.deployment().zones().get(rules.index()).captureArea().getBlockInclusiveAABB();
+        for (var point : spawnChoices.rank(player, playerTeam.name, map.deployment().dynamicSpawns(), friends, enemies, hill)) {
+            if (!map.teleportToPoint(player, point)) continue;
+            com.cdp.codpattern.compat.fpsmatch.map.RoomRespawnStateRegistry.captureIfAbsent(player);
+            player.setRespawnPosition(point.getDimension(), point.getPosition(), point.getYaw(), true, false);
+            playerTeam.markSpawnUsed(player.getUUID(), point);
+            return true;
+        }
+        return false;
     }
     private void abort(RuntimeException error) {
         LogUtils.getLogger().error("Hardpoint room {} aborted", roomId().encode(), error);
@@ -262,8 +290,8 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
                 if (remaining > 1) respawns.put(p.getUUID(), remaining - 1);
                 else {
                     validateBackpack(p);
-                    spawn(p);
-                    respawns.remove(p.getUUID());
+                    if (spawn(p, SpawnSelectionReason.RESPAWN)) respawns.remove(p.getUUID());
+                    else respawns.put(p.getUUID(), HardpointRules.TICKS_PER_SECOND);
                 }
             }
             if (openingTicks > 0) {
@@ -319,6 +347,7 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
         alive.clear();
         respawns.clear();
         regen.clear();
+        spawnChoices.clear();
         stats.clear();
         publish();
     }
@@ -333,8 +362,13 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
     @Override public DeathDecision onPlayerDeath(ServerPlayer victim, DeathContext ctx) {
         if (waiting() || !current()) return DeathDecision.passThrough();
         if (playing() && alive.remove(victim.getUUID())) {
-            stats.death(victim.getUUID(), ctx.killer().map(ServerPlayer::getUUID).orElse(null));
+            ServerPlayer killer = ctx.killer().filter(player -> canFight(player.getUUID())
+                    && !team(victim).equals(team(player))).orElse(null);
+            stats.death(victim.getUUID(), killer == null ? null : killer.getUUID());
+            spawnChoices.death(team(victim), victim);
             beginRespawn(victim);
+            KillFeedService.broadcast(victim, killer, TdmGamePhase.PLAYING,
+                    packet -> members().forEach(player -> ModNetworkChannel.sendToPlayer(packet, player)));
         }
         return DeathDecision.cancelAndRestoreHealth();
     }
