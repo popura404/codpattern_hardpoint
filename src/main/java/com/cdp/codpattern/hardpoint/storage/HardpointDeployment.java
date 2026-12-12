@@ -110,9 +110,15 @@ public record HardpointDeployment(List<SpawnPointData> redSpawns, List<SpawnPoin
         if (!level.dimension().equals(p.getDimension()) || !inWorld(level, pos) || !inWorld(level, pos.above())) return false;
         AABB body = new AABB(pos.getX() + .2, pos.getY(), pos.getZ() + .2,
                 pos.getX() + .8, pos.getY() + 1.8, pos.getZ() + .8);
-        return level.getFluidState(pos).isEmpty() && level.getFluidState(pos.above()).isEmpty()
+        return clearForSpawn(level, pos) && clearForSpawn(level, pos.above())
                 && !level.getBlockCollisions(null, body).iterator().hasNext()
                 && level.getBlockCollisions(null, body.move(0, -.02, 0)).iterator().hasNext();
+    }
+
+    private static boolean clearForSpawn(ServerLevel level, BlockPos pos) {
+        // CDP's SpawnSafetyValidator rejects even shapes outside the centered player box.
+        var state = level.getBlockState(pos);
+        return state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty();
     }
 
     private static SpawnPointData copyPoint(SpawnPointData p) {

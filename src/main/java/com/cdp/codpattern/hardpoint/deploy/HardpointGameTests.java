@@ -15,6 +15,7 @@ import com.cdp.codpattern.config.path.ConfigPath;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
 import com.cdp.codpattern.hardpoint.HardpointAddon;
 import com.cdp.codpattern.hardpoint.room.HardpointMap;
+import com.cdp.codpattern.hardpoint.storage.HardpointDeployment;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage;
 import com.mojang.authlib.GameProfile;
 import com.phasetranscrystal.fpsmatch.common.item.tool.ToolInteractionAction;
@@ -43,6 +44,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.LogicalSide;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -98,9 +100,19 @@ public final class HardpointGameTests {
             setSpawn(red, "RED", home.offset(1, 0, 1));
             setSpawn(red, "BLUE", home.offset(6, 0, 1));
             BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
+            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
+            var openTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true);
+            level.setBlockAndUpdate(westRespawn, openTrapdoor);
+            setSpawn(red, "DYNAMIC", westRespawn);
+            test.assertTrue(original.deployment().dynamicSpawns().isEmpty(),
+                    "The deployment tool must reject an open trapdoor at foot level");
+            level.setBlockAndUpdate(westRespawn, Blocks.AIR.defaultBlockState());
             setSpawn(red, "DYNAMIC", westRespawn);
             setSpawn(red, "DYNAMIC", eastRespawn);
-            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
+            level.setBlockAndUpdate(westRespawn.above(), openTrapdoor);
+            test.assertTrue(original.deployment().problems(original).contains(HardpointDeployment.PREFIX + "unsafe"),
+                    "Map validation must detect an open trapdoor added above a saved spawn");
+            level.setBlockAndUpdate(westRespawn.above(), Blocks.AIR.defaultBlockState());
             test.assertTrue(original.deployment().problems(original).isEmpty(), "Drawn map must pass deployment checks");
             test.assertTrue(original.deployment().dynamicSpawns().size() == 2, "Tool keeps a separate shared respawn pool");
             core.unregisterMap(original);
