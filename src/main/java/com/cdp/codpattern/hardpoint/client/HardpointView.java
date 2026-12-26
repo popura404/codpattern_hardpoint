@@ -37,7 +37,10 @@ public final class HardpointView {
             return null;
         }
         var snapshot = ClientModeRuntimeState.snapshot(room).orElse(null);
-        if (snapshot == null || !snapshot.roomKey().equals(room)) return null;
+        if (snapshot == null || !snapshot.roomKey().equals(room)) {
+            latest = null;
+            return null;
+        }
         if (latest == null || latest.state != snapshot) latest = new HardpointView(snapshot, mc.level.getGameTime());
         return latest;
     }

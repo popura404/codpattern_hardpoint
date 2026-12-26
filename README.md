@@ -1,6 +1,6 @@
 # COD Pattern 热点战
 
-供 Minecraft 1.20.1、Forge 47.4.0、Java 17 使用的独立 CDP 附属。客户端和服务端均需安装热点附属、COD Pattern **0.9.19b 或更高版本**和本体要求的 TaCZ。
+供 Minecraft 1.20.1、Forge 47.4.0、Java 17 使用的独立 CDP 附属。客户端和服务端均需安装热点附属、COD Pattern **0.11.0b 或更高版本**和本体要求的 TaCZ。主模组运行范围为 `[0.11.0b,)`，实际联机仍需满足主模组协议与玩法扩展协商。
 
 准备结束后自动开启 CDP 小地图，比分栏居中置顶，小地图与比分栏重叠时比分栏下移。小地图按占领状态为当前热点编号着色，开场 5 秒和每轮最后 10 秒以淡紫色预告下一热点。结算或离房时撤销显示。队友和雷达标记由可选的连杀附属提供。
 
@@ -36,9 +36,13 @@
 在本目录使用 Java 17 执行以下命令。
 
 ```powershell
-.\gradlew.bat '-PcodpatternJar=C:\path\to\codpattern-0.9.19b.jar' build runGameTestServer
+$candidate = 'C:\isolated\candidate\codpattern-0.11.0b.jar'
+$original = 'C:\isolated\original\codpattern-0.11.0b.jar'
+.\gradlew.bat "-PcodpatternJar=$candidate" "-PbaselineJar=$original" build
+$run = 'build/hardpoint-qa/' + [Guid]::NewGuid().ToString('N')
+.\gradlew.bat "-PcodpatternJar=$candidate" "-PgameTestRunDir=$run" runGameTestServer
 ```
 
 `build` 会运行逐 tick 的规则测试以及小地图边界和标记测试，并生成 `build/libs/codpattern-hardpoint-0.1.9.jar`。Forge GameTest 在独立测试世界验证部署仪选区与排序、存档重载、大厅开局、计分、共用动态复活、重生换包和结算。
 
-热点 0.1.9 构建时使用 COD Pattern 0.9.19b。Gradle 默认读取同级 CDP 工程的 JAR，也可以通过 `-PcodpatternJar=<路径>` 指定。本地包必须符合声明的模组名和版本，并匹配本版本固定的 SHA-512。自行重编主模组时，先在同级 CDP 工程运行 `verifyMainOnlyDistribution`，热点构建也接受与该同版分发包字节一致的 JAR。缺少本地包时，Gradle 从 Modrinth Maven 解析指定版本。
+构建使用 `gradle.properties` 锁定的主模组提交、版本、SHA-256 和 SHA-512。默认从同级 `outputs/CDP-deployment-<短提交号>/candidate/` 读取主包，也可用 `-PcodpatternJar=<路径>` 指定完整分发包。检查 Manifest、内嵌依赖和双摘要，ForgeGradle 映射缓存按 SHA-256 隔离。切换主包需同步更新锁定信息。建议传入 `-PbaselineJar` 复核原始主包的旧版入口与玩法编译。客户端和专服开发任务可各自指定 `-PdeploymentRunDir=<隔离空目录>`，测试时不要使用真实游戏目录。

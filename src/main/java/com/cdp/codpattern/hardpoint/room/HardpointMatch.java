@@ -240,7 +240,7 @@ final class HardpointMatch implements ReadyStatePort, ModeRoomTickPort, ModeComb
                 : map.deployment().zones().get(rules.index()).captureArea().getBlockInclusiveAABB();
         for (var point : spawnChoices.rank(player, playerTeam.name, map.deployment().dynamicSpawns(), friends, enemies, hill)) {
             if (!map.teleportToPoint(player, point)) continue;
-            com.cdp.codpattern.compat.fpsmatch.map.RoomRespawnStateRegistry.captureIfAbsent(player);
+            // BaseMap.prepareAdmission captured the original bed/anchor before the first match teleport.
             player.setRespawnPosition(point.getDimension(), point.getPosition(), point.getYaw(), true, false);
             playerTeam.markSpawnUsed(player.getUUID(), point);
             return true;

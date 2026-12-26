@@ -126,6 +126,7 @@ public final class HardpointGameTests {
             move(red, home);
             move(blue, home.offset(0, 0, 1));
             for (var p : List.of(red, blue)) {
+                p.setRespawnPosition(level.dimension(), home.offset(-2, 0, 1), 37f, true, false);
                 online.put(p.getUUID(), p);
                 level.addNewPlayer(p);
                 var bags = BackpackConfigRepository.loadOrCreatePlayer(p.getUUID().toString(), ConfigPath.SERVERBACKPACK.getPath(p.server));
@@ -248,6 +249,7 @@ public final class HardpointGameTests {
             ticks.advance(TdmSettlementTiming.TOTAL_TICKS);
             test.assertTrue("WAITING".equals(ticks.phase(red)) && ticks.score(red) == 0, "Room must be ready for a rematch");
             for (var p : List.of(red, blue)) {
+                assertOriginalSpawn(test, p, home);
                 test.assertTrue(ModeRoomInteractionService.joinRoom(p, map.roomId().encode(), p == red ? "red" : "blue").success(),
                         "Players can rejoin after the completed match");
                 test.assertTrue(map.roomHandle().readyPort().orElseThrow().setPlayerReady(p, true), "Ready for a second match");
@@ -261,6 +263,7 @@ public final class HardpointGameTests {
             ticks.advance(200);
             test.assertTrue(ModeRoomInteractionService.leaveRoom(blue).success()
                     && blue.getAttributeValue(Attributes.MOVEMENT_SPEED) > 0, "Leaving during preparation restores movement");
+            assertOriginalSpawn(test, blue, home);
             ticks.advance(1);
             test.assertTrue("ENDED".equals(ticks.phase(red)) && ticks.snapshot(red).playerValues().get("winner").value().equals("red")
                     && ticks.snapshot(red).playerValues().get("endReason").value().equals("forfeit")
@@ -280,6 +283,12 @@ public final class HardpointGameTests {
             Files.deleteIfExists(file.getParent());
         }
         test.succeed();
+    }
+
+    private static void assertOriginalSpawn(GameTestHelper test, ServerPlayer p, BlockPos home) {
+        test.assertTrue(home.offset(-2, 0, 1).equals(p.getRespawnPosition()) && p.isRespawnForced()
+                && p.getRespawnAngle() == 37f && p.getRespawnDimension().equals(test.getLevel().dimension()),
+                "Original respawn position, dimension, forced flag and yaw must survive a match");
     }
 
     private static void assertCombatActions(GameTestHelper test, ServerPlayer player, boolean preparing) {

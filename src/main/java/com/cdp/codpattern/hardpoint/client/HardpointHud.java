@@ -66,14 +66,25 @@ public final class HardpointHud {
                 if ("red".equals(team) || "blue".equals(team)) {
                     coreHud.renderSharedPlayerScreenEffects(gui, partialTick, width, height);
                     coreHud.renderSharedPlayerStatusHud(gui, mc.font, width, height, teamName(team), "red".equals(team) ? RED : BLUE);
-                    nativeOverlay.hardpoint$renderThrowables(gui, mc.font, width, height);
+                    HardpointThrowables.render(gui, mc.font, width, height, mc.player);
                 }
             }
             if (opening) {
                 nativeOverlay.hardpoint$renderOpening(gui, mc.font, width, height);
             } else {
                 int feedAnchor = MinimapClient.visibleBounds(height).map(bounds -> bounds.bottom() + 4).orElse(0);
-                nativeOverlay.hardpoint$renderKillFeed(gui, mc.font, width, feedAnchor);
+                float scale = Math.min(GuiTextHelper.referenceScale(), Math.min(width / 640f, height / 360f));
+                if (scale > 0) {
+                    gui.pose().pushPose();
+                    try {
+                        gui.pose().translate(6, feedAnchor, 0);
+                        gui.pose().scale(scale, scale, 1);
+                        nativeOverlay.hardpoint$renderKillFeed(gui, mc.font, Math.min(200, (int)(width * .45f / scale)),
+                                (int)((height * .8f - feedAnchor) / scale));
+                    } finally {
+                        gui.pose().popPose();
+                    }
+                }
                 match(gui, mc.font, view, mc.player.position(), width, height);
             }
         });
