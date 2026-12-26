@@ -20,6 +20,7 @@ import net.minecraft.world.InteractionHand;
 
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.BiFunction;
 
 import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
 import static com.cdp.codpattern.hardpoint.v2.HardpointProvider.*;
@@ -31,18 +32,38 @@ public final class HardpointV2 extends HardpointModeModule implements HardpointI
 
     @Override public DeploymentResult create(ServerPlayer p, UUID op, String name, Hit first, Hit second,
                                               Consumer<DeploymentResult> callback) {
-        var handle = DeploymentAccess.open(p, TOOL, InteractionHand.MAIN_HAND);
-        if (handle.isEmpty()) return DeploymentResult.fail("rate_limited");
         var request = new DeploymentCreation(HardpointAddon.GAME_TYPE, name, first, second, null, null);
-        return DeploymentAccess.create(p, handle.get(), op, request, callback);
+        return submit(p, callback, (handle, done) -> DeploymentAccess.create(p, handle, op, request, done));
     }
 
     @Override public DeploymentResult save(ServerPlayer player, UUID op, HardpointMap map, String revision,
                                            HardpointDeployment after, Change change, Hit first, Hit second,
                                            Consumer<DeploymentResult> callback) {
+        return submit(player, callback, (handle, done) ->
+                save(player, handle, op, map, revision, after, change, first, second, done));
+    }
+
+    private static DeploymentResult submit(ServerPlayer player, Consumer<DeploymentResult> callback,
+            BiFunction<DeploymentAccess.Handle, Consumer<DeploymentResult>, DeploymentResult> request) {
         var token = DeploymentAccess.open(player, TOOL, InteractionHand.MAIN_HAND);
         if (token.isEmpty()) return DeploymentResult.fail("rate_limited");
         var handle = token.get();
+        boolean queued = false;
+        try {
+            var result = request.apply(handle, receipt -> {
+                try { callback.accept(receipt); }
+                finally { DeploymentAccess.close(player, handle); }
+            });
+            queued = "queued".equals(result.error());
+            return result;
+        } finally {
+            if (!queued) DeploymentAccess.close(player, handle);
+        }
+    }
+
+    private static DeploymentResult save(ServerPlayer player, DeploymentAccess.Handle handle, UUID op,
+            HardpointMap map, String revision, HardpointDeployment after, Change change, Hit first, Hit second,
+            Consumer<DeploymentResult> callback) {
         var room = map.roomId();
         if (map.getMapTeams().hasMembers()) return DeploymentResult.fail("write_blocked");
         after.validateChange(map, map.deployment());

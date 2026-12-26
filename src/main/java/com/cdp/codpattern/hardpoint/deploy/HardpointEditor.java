@@ -25,6 +25,10 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.IEventBus;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Locale;
@@ -43,6 +47,21 @@ final class HardpointEditor {
         SAVE, DELETE, UP, DOWN, DISCARD, VALIDATE, DRAFT_NAME }
     private static final WeakHashMap<ServerPlayer, Draft> DRAFTS = new WeakHashMap<>();
     private HardpointEditor() {}
+
+    static void register(IEventBus bus) {
+        bus.addListener((PlayerEvent.PlayerLoggedOutEvent e) -> expire(e.getEntity()));
+        bus.addListener((PlayerEvent.PlayerChangedDimensionEvent e) -> expire(e.getEntity()));
+        bus.addListener((LivingDeathEvent e) -> expire(e.getEntity()));
+        bus.addListener((TickEvent.PlayerTickEvent e) -> {
+            if (e.phase != TickEvent.Phase.END || !(e.player instanceof ServerPlayer p) || DRAFTS.isEmpty()) return;
+            var draft = DRAFTS.get(p);
+            if (draft != null && (!draft.bound(p) || !ToolAccessHelper.hasAdminAccess(p))) expire(p);
+        });
+    }
+
+    private static void expire(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof ServerPlayer p) DRAFTS.remove(p);
+    }
 
     static final class Draft {
         final ItemStack tool;
@@ -64,6 +83,11 @@ final class HardpointEditor {
             tool = p.getMainHandItem();
             tag = tool.getTag() == null ? null : tool.getTag().copy();
             dimension = p.serverLevel().dimension();
+        }
+        boolean bound(ServerPlayer p) {
+            return p.isAlive() && !p.hasDisconnected() && dimension.equals(p.level().dimension())
+                    && tool == p.getMainHandItem() && tool.is(HardpointDeploymentTool.ITEM.get())
+                    && java.util.Objects.equals(tag, tool.getTag());
         }
         boolean pending() { return first != null || second != null; }
         void clearPicks() { first = null; second = null; firstHit = null; secondHit = null; }
@@ -89,13 +113,13 @@ final class HardpointEditor {
         }
     }
     static Draft current(ServerPlayer player) {
-        if (!player.isAlive() || !ToolAccessHelper.hasAdminAccess(player) || !player.getMainHandItem().is(HardpointDeploymentTool.ITEM.get())) {
+        if (!player.isAlive() || player.hasDisconnected() || !ToolAccessHelper.hasAdminAccess(player)
+                || !player.getMainHandItem().is(HardpointDeploymentTool.ITEM.get())) {
             DRAFTS.remove(player);
             return null;
         }
         Draft d = DRAFTS.get(player);
-        if (d == null || d.tool != player.getMainHandItem() || !java.util.Objects.equals(d.tag, d.tool.getTag())
-                || !d.dimension.equals(player.level().dimension())) {
+        if (d == null || !d.bound(player)) {
             d = new Draft(player);
             DRAFTS.put(player, d);
         }

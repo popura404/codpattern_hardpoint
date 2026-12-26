@@ -1,13 +1,11 @@
 package com.cdp.codpattern.hardpoint.client;
 
-import com.cdp.codpattern.client.gui.GuiTextHelper;
 import com.cdp.codpattern.client.gui.overlay.TdmHudOverlay;
 import com.cdp.codpattern.compat.tacz.client.TaczClientApi;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.util.Mth;
 
 import java.lang.reflect.Method;
 
@@ -42,16 +40,14 @@ final class HardpointThrowables {
                 return;
             }
             // The legacy method draws from the right edge of a 378-unit weapon card.
-            float pixel = GuiTextHelper.referenceScale() * .5f;
-            float scale = Math.min(Mth.clamp(width / 1920f, .60f * pixel, 1.10f * pixel),
-                    Math.min(width / 1080f, height / 620f));
+            float scale = Math.min(width / 1080f, height / 620f);
             if (scale <= 0) return;
             gui.pose().pushPose();
             try {
+                int bottom = Math.round(height * .955f) - (TaczClientApi.isGun(player.getMainHandItem()) ? 72 : 0);
+                gui.pose().translate(Math.round(width * .9735f) - 378 * scale, bottom, 0);
                 gui.pose().scale(scale, scale, 1);
-                gui.pose().translate(Math.round(width * .9735f / scale) - 378, Math.round(height * .955f / scale), 0);
-                int bottom = TaczClientApi.isGun(player.getMainHandItem()) ? -Math.round(72 / scale) : 0;
-                SLOTS.invoke(null, gui, font, player, bottom);
+                SLOTS.invoke(null, gui, font, player, 0);
             } finally {
                 gui.pose().popPose();
             }

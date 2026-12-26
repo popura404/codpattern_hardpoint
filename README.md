@@ -45,8 +45,12 @@ $original = 'C:\isolated\original\codpattern-0.11.0b.jar'
 .\gradlew.bat "-PcodpatternJar=$candidate" "-PbaselineJar=$original" build
 $run = 'build/hardpoint-qa/' + [Guid]::NewGuid().ToString('N')
 .\gradlew.bat "-PcodpatternJar=$candidate" "-PgameTestRunDir=$run" runGameTestServer
+$oldRun = 'build/hardpoint-qa/' + [Guid]::NewGuid().ToString('N')
+.\gradlew.bat "-PcodpatternJar=$candidate" "-PbaselineJar=$original" -PtestOriginal "-PgameTestRunDir=$oldRun" runGameTestServer
 ```
 
-`build` 会运行逐 tick 的规则测试以及小地图边界和标记测试，并生成 `build/libs/codpattern-hardpoint-0.1.9.jar`。Forge GameTest 在独立测试世界验证部署仪选区与排序、存档重载、大厅开局、计分、共用动态复活、重生换包和结算。
+`build` 会运行逐 tick 的规则、小地图、旧图兼容与大图编辑样本测试，复核成品中的依赖、四种语言键和参数，并生成 `build/libs/codpattern-hardpoint-0.1.9.jar`。
+
+Forge GameTest 在独立测试世界用模拟玩家验证部署仪选区与排序、存档重载、大厅开局、计分、共用动态复活、重生换包、结算和强制结束。扩展主包另测并发冲突、重复操作、凭据变化与混合编辑。加上 `-PtestOriginal` 时，保留扩展主包作为编译依赖，运行时只加载原始发行包。测试入口会断言当前主包实际启用的 API。此验证不覆盖真实客户端渲染、联机丢包和界面操作。
 
 构建使用 `gradle.properties` 锁定的主模组提交、版本、SHA-256 和 SHA-512。默认从同级 `outputs/CDP-deployment-<短提交号>/candidate/` 读取主包，也可用 `-PcodpatternJar=<路径>` 指定完整分发包。检查 Manifest、内嵌依赖和双摘要，ForgeGradle 映射缓存按 SHA-256 隔离。切换主包需同步更新锁定信息。建议传入 `-PbaselineJar` 复核原始主包的旧版入口与玩法编译。客户端和专服开发任务可各自指定 `-PdeploymentRunDir=<隔离空目录>`，测试时不要使用真实游戏目录。

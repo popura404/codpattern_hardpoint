@@ -73,7 +73,9 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
                 new DeploymentSummary.Count("initial", "blue", data.blueSpawns().size()),
                 new DeploymentSummary.Count("dynamic", "shared", data.dynamicSpawns().size()),
                 new DeploymentSummary.Count("zone", "global", data.zones().size())),
-                data.problems(map).isEmpty() ? "ready" : "not_ready");
+                // Opening a detail page must not load chunks. Start and the instrument's
+                // explicit validation command still perform full terrain safety checks.
+                data.missing().isEmpty() ? "ready" : "not_ready");
     }
 
     static String layer(String array) {

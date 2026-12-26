@@ -107,6 +107,7 @@
   "message.codpattern_hardpoint.refit_locked": "Edit attachments in the lobby. You can still choose a loadout for your next spawn.",
   "message.codpattern_hardpoint.invalid_map": "Map needs attention. %s",
   "message.codpattern_hardpoint.match_aborted": "The match was interrupted.",
+  "message.codpattern_hardpoint.respawning": "Respawning in %s seconds.",
   "message.codpattern_hardpoint.next_backpack": "Selected loadout will be equipped on your next spawn.",
   "deploy.codpattern_hardpoint.rate_limited": "Too many changes. Please try again shortly.",
   "deployment.codpattern_hardpoint.hardpoint.spawns": "Spawns",

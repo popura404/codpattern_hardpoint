@@ -16,7 +16,13 @@ public final class HardpointAddon {
     private static HardpointModeModule loadMode() {
         try {
             ModeModule.class.getMethod("deploymentProviders");
-        } catch (NoSuchMethodException originalHost) {
+            String api = "com.cdp.codpattern.app.match.deployment.api.DeploymentAccess";
+            Class.forName(api, false, HardpointAddon.class.getClassLoader()).getMethod("toolPoint",
+                    net.minecraft.server.level.ServerPlayer.class,
+                    Class.forName(api + "$Handle", false, HardpointAddon.class.getClassLoader()),
+                    com.cdp.codpattern.app.match.model.RoomId.class, String.class, String.class,
+                    net.minecraft.core.BlockPos.class);
+        } catch (NoSuchMethodException | ClassNotFoundException originalHost) {
             return new HardpointModeModule();
         }
         try {

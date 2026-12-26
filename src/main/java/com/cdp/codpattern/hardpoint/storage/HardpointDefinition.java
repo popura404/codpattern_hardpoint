@@ -17,7 +17,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 
 /** Lossless document boundary shared by the old instrument and the V2 provider. */
 public final class HardpointDefinition {

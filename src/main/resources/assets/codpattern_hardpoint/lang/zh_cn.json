@@ -107,6 +107,7 @@
   "message.codpattern_hardpoint.refit_locked": "候场时可改装附件。现在仍可为下次重生选择背包。",
   "message.codpattern_hardpoint.invalid_map": "地图尚未就绪。%s",
   "message.codpattern_hardpoint.match_aborted": "对局已中断。",
+  "message.codpattern_hardpoint.respawning": "%s 秒后复活。",
   "message.codpattern_hardpoint.next_backpack": "下次出生时将装备所选背包。",
   "deploy.codpattern_hardpoint.rate_limited": "当前操作过于频繁，请稍后重试。",
   "deployment.codpattern_hardpoint.hardpoint.spawns": "出生与复活",

@@ -14,6 +14,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.registries.DeferredRegister;
@@ -32,6 +33,7 @@ public final class HardpointDeploymentTool extends CreatorToolItem implements Wo
         ITEMS.register(bus);
         bus.addListener(HardpointDeploymentTool::addCreativeItem);
         HardpointDeployNetwork.register();
+        HardpointEditor.register(MinecraftForge.EVENT_BUS);
     }
 
     private static void addCreativeItem(BuildCreativeModeTabContentsEvent event) {

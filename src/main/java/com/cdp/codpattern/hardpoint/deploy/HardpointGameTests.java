@@ -1,6 +1,10 @@
 package com.cdp.codpattern.hardpoint.deploy;
 
 import com.cdp.codpattern.app.match.GameModeRegistry;
+import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.match.management.MapMutationService;
+import com.cdp.codpattern.app.match.runtime.termination.ForceEndCoordinator;
+import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
 import com.cdp.codpattern.app.match.model.DeathContext;
 import com.cdp.codpattern.app.match.model.JoinRoomRequest;
 import com.cdp.codpattern.app.match.model.ModeRoomTickContext;
@@ -66,6 +70,8 @@ public final class HardpointGameTests {
     public static void deployReorderReloadAndPlay(GameTestHelper test) throws Exception {
         var level = test.getLevel();
         test.assertTrue(level.getServer() instanceof GameTestServer, "Run on an isolated GameTest server");
+        test.assertTrue(HardpointAddon.MODE.instrument().isPresent() != Boolean.getBoolean("hardpoint.test.original"),
+                "Unexpected host API generation");
         var core = FPSMCore.getInstance();
         String mode = HardpointAddon.GAME_TYPE;
         test.assertTrue(GameModeRegistry.canonicalize("hp").equals(mode), "The lobby must discover Hardpoint");
@@ -96,6 +102,8 @@ public final class HardpointGameTests {
             test.assertTrue(HardpointEditor.current(red).first != null && HardpointEditor.current(red).second != null,
                     "Both solid corners must be marked");
             act(red, HardpointEditor.Action.CREATE, name);
+            test.assertTrue((HardpointEditor.current(red).queued != null) == HardpointAddon.MODE.instrument().isPresent(),
+                    "Only a V2 host may queue creation");
         });
         sequence.thenExecuteAfter(21, () -> {
             var view = HardpointEditor.open(red);
@@ -129,6 +137,17 @@ public final class HardpointGameTests {
         });
         sequence.thenExecuteAfter(21, () -> setSpawn(red, "DYNAMIC", eastRespawn));
         sequence.thenExecuteAfter(21, () -> {
+            setSpawn(red, "EXIT", home);
+            var active = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
+            test.assertTrue(active.matchEndTeleportPoint().map(e -> e.getPosition().equals(home)).orElse(false),
+                    "Set exit " + HardpointEditor.open(red).feedback().getString());
+            var result = act(red, HardpointEditor.Action.DELETE, "");
+            test.assertTrue(active.matchEndTeleportPoint().isEmpty(), "Clear exit " + result.feedback().getString());
+        });
+        if (HardpointAddon.MODE.instrument().isPresent()) {
+            com.cdp.codpattern.hardpoint.v2.HardpointConcurrentGameTests.check(test, sequence, red, name);
+        }
+        sequence.thenExecuteAfter(21, () -> {
             test.assertTrue("keep".equals(red.getMainHandItem().getOrCreateTag().getString("legacy")), "Tool NBT");
             try {
                 play(test, home, name, red, blue, online);
@@ -157,9 +176,15 @@ public final class HardpointGameTests {
             test.assertTrue(original.deployment().dynamicSpawns().size() == 2, "Tool keeps a separate shared respawn pool");
             core.unregisterMap(original);
             HardpointStorage.INSTANCE.retire(original);
+            // Simulate a third-party writer on this disposable GameTest map, while unloaded.
+            var fixture = com.google.gson.JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            fixture.addProperty("external", 9007199254740995L);
+            fixture.getAsJsonArray("zones").get(0).getAsJsonObject().getAsJsonObject("area").addProperty("custom", "retained");
+            Files.writeString(file, fixture.toString());
             core.getFPSMDataManager().readData();
             var map = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
             test.assertTrue(map != original && map.deployment().equals(original.deployment()), "Saved corners and order must survive reload");
+            com.cdp.codpattern.hardpoint.room.HardpointRespawnGameTests.check(test, map, red, blue, home);
 
             red.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             blue.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
@@ -310,6 +335,53 @@ public final class HardpointGameTests {
                     && red.getAttributeValue(Attributes.MOVEMENT_SPEED) > 0 && ticks.score(red) == 0,
                     "A preparation forfeit must unlock the remaining team and preserve the tied scores");
             ticks.advance(TdmSettlementTiming.TOTAL_TICKS);
+            for (var p : List.of(red, blue)) {
+                test.assertTrue(ModeRoomInteractionService.joinRoom(p, map.roomId().encode(), p == red ? "red" : "blue").success(),
+                        "Rejoin for forced termination");
+                test.assertTrue(map.roomHandle().readyPort().orElseThrow().setPlayerReady(p, true), "Ready for third match");
+            }
+            test.assertTrue(votes.initiateStartVote(red.getUUID()), "Vote before administrative end");
+            long third = map.activeStartVoteId().orElseThrow();
+            for (var p : List.of(red, blue)) votes.submitVoteResponse(p.getUUID(), third, true);
+            ticks.advance(605);
+            test.assertTrue("PLAYING".equals(ticks.phase(red)), "Third match in progress");
+            var source = level.getServer().createCommandSourceStack();
+            var generation = RoomTerminationService.get(level.getServer()).generation(map.roomId());
+            var stale = MapManagementService.forceEnd(source, map.roomId(), UUID.randomUUID());
+            test.assertTrue(stale.outcome() == ForceEndCoordinator.Outcome.STALE && room.isPlayingPhase(),
+                    "Wrong generation cannot force-end an active match");
+            var forced = MapManagementService.forceEnd(source, map.roomId(), generation);
+            test.assertTrue(forced.outcome() == ForceEndCoordinator.Outcome.COMPLETED && "WAITING".equals(ticks.phase(red)),
+                    "Force-end must clean up the live room " + forced);
+            for (var p : List.of(red, blue)) {
+                assertOriginalSpawn(test, p, home);
+                test.assertTrue(map.hasRegisteredMember(p) && p.getAttributeValue(Attributes.MOVEMENT_SPEED) > 0,
+                        "Force-end must retain members in an unlocked waiting room");
+                map.onPlayerLoggedOut(p);
+                test.assertTrue(!map.hasRegisteredMember(p), "Logout must release the original seat");
+                assertOriginalSpawn(test, p, home);
+            }
+            var server = level.getServer();
+            var renamed = MapMutationService.rename(server, map.roomId(),
+                    MapManagementService.revision(server, map.roomId()), name + "-new");
+            test.assertTrue(renamed.outcome() == MapMutationService.Outcome.RENAMED, "Rename idle room " + renamed);
+            var newRoom = renamed.newRoom();
+            var next = (HardpointMap) core.getMapByTypeWithName(mode, newRoom.mapName()).orElseThrow();
+            test.assertTrue(next != map && next.deployment().equals(map.deployment()) && !Files.exists(file),
+                    "Rename must replace the live map with the same typed deployment");
+            fixture.addProperty("mapName", newRoom.mapName());
+            var destination = ServerMapStorage.get(server).paths().map(HardpointStorage.DIRECTORY, newRoom.mapName()).resolve("map.json");
+            com.cdp.codpattern.hardpoint.storage.HardpointDefinition.requireSame(fixture,
+                    com.google.gson.JsonParser.parseString(Files.readString(destination)).getAsJsonObject());
+            var staleDelete = MapMutationService.delete(server, newRoom, "stale");
+            test.assertTrue(staleDelete.outcome() == MapMutationService.Outcome.STALE && Files.exists(destination),
+                    "Stale delete must be rejected");
+            var removed = MapMutationService.delete(server, newRoom, MapManagementService.revision(server, newRoom));
+            test.assertTrue(removed.outcome() == MapMutationService.Outcome.DELETED && !Files.exists(destination)
+                    && !core.isRegistered(mode, newRoom.mapName()), "Archive " + removed);
+            System.out.println("Hardpoint passed: instrument, exit + clear, reload, normal 250, forfeit, forced end, "
+                    + "recovery, logout, rename, unknown fields, stale delete and archive"
+                    + ", expansion=" + HardpointAddon.MODE.instrument().isPresent());
         } finally {
             for (var p : List.of(red, blue)) {
                 if (core.getMapByPlayerWithSpec(p).isPresent()) ModeRoomInteractionService.leaveRoom(p);
@@ -395,7 +467,7 @@ public final class HardpointGameTests {
         }
     }
 
-    private static ServerPlayer player(ServerLevel level, String name, boolean admin) {
+    public static ServerPlayer player(ServerLevel level, String name, boolean admin) {
         var p = new ServerPlayer(level.getServer(), level, new GameProfile(UUID.randomUUID(), name)) {
             @Override public boolean hasPermissions(int level) { return admin && level <= 2; }
         };

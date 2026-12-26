@@ -2,6 +2,7 @@ package com.cdp.codpattern.hardpoint.storage;
 
 import com.cdp.codpattern.app.match.management.MapNameValidation;
 import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
 import com.cdp.codpattern.app.match.persistence.CommonModeMapData;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.match.persistence.ModeMapMutationProvider;
@@ -222,7 +223,12 @@ public final class HardpointStorage implements ModeMapMutationProvider {
         if (admin.serverLevel() != map.getServerLevel()
                 && !replacement.withEndPoint(map.deployment().endPoint()).equals(map.deployment()))
             throw new IllegalArgumentException(HardpointDeployment.PREFIX + "dimension");
-        if (!editable(map) || map.getMapTeams().hasMembers()) throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
+        if (HardpointAddon.MODE.instrument().isPresent() || !editable(map) || map.getMapTeams().hasMembers())
+            throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
+        var detail = MapManagementService.detail(admin.server, map.roomId()).orElseThrow();
+        boolean pending = RoomTerminationService.get(admin.server).progress(map.roomId()).offlinePending() > 0;
+        if (!MapManagementService.editBlockedReason(admin.server, map.roomId(), detail.summary().status(), pending).isEmpty())
+            throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
         if (!map.deploymentVersion().equals(expectedVersion) || revision.isBlank()
                 || !revision.equals(MapManagementService.revision(admin.server, map.roomId())))
             throw new IllegalStateException(HardpointDeployment.PREFIX + "stale");
