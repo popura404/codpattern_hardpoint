@@ -1,6 +1,10 @@
 package com.cdp.codpattern.hardpoint.deploy;
 
 import com.cdp.codpattern.app.match.management.MapNameValidation;
+import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.match.deployment.DeploymentPicking;
+import com.cdp.codpattern.app.match.deployment.DeploymentResult;
+import com.cdp.codpattern.hardpoint.storage.HardpointDefinition.Change;
 import com.cdp.codpattern.compat.fpsmatch.map.FpsMatchMapRegistry;
 import com.cdp.codpattern.hardpoint.HardpointAddon;
 import com.cdp.codpattern.hardpoint.room.HardpointMap;
@@ -42,7 +46,12 @@ final class HardpointEditor {
 
     static final class Draft {
         final ItemStack tool;
+        final net.minecraft.nbt.CompoundTag tag;
         final ResourceKey<Level> dimension;
+        String revision = "";
+        DeploymentPicking.Hit firstHit, secondHit;
+        UUID queued;
+        int started;
         UUID session = UUID.randomUUID();
         UUID version;
         String mapName = "", input = "";
@@ -51,9 +60,13 @@ final class HardpointEditor {
         float yaw;
         Field field = Field.BOUNDS;
         Component feedback = Component.empty();
-        Draft(ServerPlayer p) { tool = p.getMainHandItem(); dimension = p.serverLevel().dimension(); }
+        Draft(ServerPlayer p) {
+            tool = p.getMainHandItem();
+            tag = tool.getTag() == null ? null : tool.getTag().copy();
+            dimension = p.serverLevel().dimension();
+        }
         boolean pending() { return first != null || second != null; }
-        void clearPicks() { first = null; second = null; }
+        void clearPicks() { first = null; second = null; firstHit = null; secondHit = null; }
         HardpointMap map() {
             if (mapName.isEmpty()) return null;
             return FpsMatchMapRegistry.findByName(HardpointAddon.GAME_TYPE, mapName)
@@ -61,10 +74,14 @@ final class HardpointEditor {
         }
         void select(HardpointMap map) {
             mapName = map.getMapName();
-            version = map.deploymentVersion();
+            refresh(map);
             clearPicks();
             field = Field.ZONE;
             zoneIndex(0, map.deployment());
+        }
+        void refresh(HardpointMap map) {
+            revision = MapManagementService.revision(map.getServerLevel().getServer(), map.roomId());
+            version = map.deploymentVersion();
         }
         void zoneIndex(int next, HardpointDeployment data) {
             index = Math.max(0, Math.min(next, data.zones().size()));
@@ -72,11 +89,20 @@ final class HardpointEditor {
         }
     }
     static Draft current(ServerPlayer player) {
-        if (!ToolAccessHelper.hasAdminAccess(player) || !player.getMainHandItem().is(HardpointDeploymentTool.ITEM.get())) return null;
+        if (!player.isAlive() || !ToolAccessHelper.hasAdminAccess(player) || !player.getMainHandItem().is(HardpointDeploymentTool.ITEM.get())) {
+            DRAFTS.remove(player);
+            return null;
+        }
         Draft d = DRAFTS.get(player);
-        if (d == null || d.tool != player.getMainHandItem() || !d.dimension.equals(player.level().dimension())) {
+        if (d == null || d.tool != player.getMainHandItem() || !java.util.Objects.equals(d.tag, d.tool.getTag())
+                || !d.dimension.equals(player.level().dimension())) {
             d = new Draft(player);
             DRAFTS.put(player, d);
+        }
+        if (d.queued != null && player.server.getTickCount() - d.started > 120) {
+            d.queued = null;
+            d.session = UUID.randomUUID();
+            d.feedback = text("stale");
         }
         return d;
     }
@@ -103,13 +129,26 @@ final class HardpointEditor {
             player.displayClientMessage(text(error), true);
             return;
         }
-        if (d.field.paired() && action == ToolInteractionAction.RIGHT_CLICK_BLOCK) d.second = pos.immutable();
-        else d.first = pos.immutable();
-        d.yaw = player.getYRot();
+        var eye = player.getEyePosition();
+        var target = Vec3.atCenterOf(clicked).add(Vec3.atLowerCornerOf(hit.clickedFace().getNormal()).scale(.499));
+        var proof = DeploymentPicking.trace(player.serverLevel(), eye, target.subtract(eye));
+        if (!proof.valid() || !proof.block().equals(clicked))
+            proof = DeploymentPicking.trace(player.serverLevel(), eye, player.getLookAngle());
+        if (!proof.valid() || !proof.block().equals(clicked)) {
+            player.displayClientMessage(text("out_of_reach"), true);
+            return;
+        }
+        if (d.field.paired() && action == ToolInteractionAction.RIGHT_CLICK_BLOCK) {
+            d.second = pos.immutable();
+            d.secondHit = proof;
+        } else {
+            d.first = pos.immutable();
+            d.firstHit = proof;
+        }
+        d.yaw = net.minecraft.util.Mth.wrapDegrees(player.getYRot());
         if (!d.field.paired()) {
             // Built-in point layers commit a left-click directly and allow placing a sequence without reopening the panel.
             act(player, d.session, Action.SAVE, "");
-            d.clearPicks();
             player.displayClientMessage(d.feedback, true);
             return;
         }
@@ -139,6 +178,7 @@ final class HardpointEditor {
     }
 
     private static Component apply(ServerPlayer p, Draft d, Action action, String value) {
+        if (d.queued != null) return text("working");
         var map = d.map();
         if (action == Action.DRAFT_NAME) {
             if (d.field == Field.BOUNDS || d.field == Field.ZONE) d.input = value;
@@ -146,7 +186,7 @@ final class HardpointEditor {
         }
         if (action == Action.DISCARD) {
             d.clearPicks();
-            if (map != null) { d.version = map.deploymentVersion(); d.zoneIndex(d.index, map.deployment()); }
+            if (map != null) { d.refresh(map); d.zoneIndex(d.index, map.deployment()); }
             return text("refreshed");
         }
         if (action == Action.NEW_MAP || action == Action.NEXT_MAP || action == Action.PREV_MAP) {
@@ -178,6 +218,13 @@ final class HardpointEditor {
             if (!name.valid()) return Component.translatable("screen.codpattern.map_admin.result.invalid_name");
             if (FpsMatchMapRegistry.listMaps(HardpointAddon.GAME_TYPE).stream()
                     .anyMatch(m -> m.getMapName().equalsIgnoreCase(name.normalized()))) return text("map_exists");
+            var bridge = HardpointAddon.MODE.instrument();
+            if (bridge.isPresent()) {
+                var operation = UUID.randomUUID();
+                var result = bridge.get().create(p, operation, name.normalized(), d.firstHit, d.secondHit,
+                        receipt -> finish(p, d, operation, receipt, 0, true));
+                return submitted(p, d, operation, result);
+            }
             var result = MapCreationService.instance().createMap(p, HardpointAddon.GAME_TYPE, name.normalized(), d.first, d.second);
             if (result.success()) d.select((HardpointMap)result.map());
             return Component.translatable(result.messageKey(), result.arguments().toArray());
@@ -207,6 +254,7 @@ final class HardpointEditor {
         var zones = new ArrayList<>(data.zones());
         var end = data.endPoint();
         int index = d.index;
+        Change change;
         if (d.field == Field.ZONE) {
             if (action == Action.SAVE) {
                 d.input = value;
@@ -214,13 +262,18 @@ final class HardpointEditor {
                     return text("need_pair");
                 AreaData area = d.first == null ? zones.get(index).area() : new AreaData(d.first, d.second);
                 var zone = new HardpointZone(value, area);
+                change = new Change("zones", index == zones.size() ? -1 : index, index);
                 if (index == zones.size()) zones.add(zone); else zones.set(index, zone);
             } else {
                 if (index >= zones.size()) return text("select_zone");
-                if (action == Action.DELETE) zones.remove(index);
+                if (action == Action.DELETE) {
+                    change = new Change("zones", index, -1);
+                    zones.remove(index);
+                }
                 else {
                     int target = index + (action == Action.UP ? -1 : 1);
                     if (target < 0 || target >= zones.size()) return text("select_zone");
+                    change = new Change("zones", index, target);
                     Collections.swap(zones, index, target);
                     index = target;
                 }
@@ -230,7 +283,10 @@ final class HardpointEditor {
             if (action == Action.SAVE && d.first == null) return text("need_mark");
             var point = action == Action.SAVE ? Optional.of(new SpawnPointData(p.level().dimension(), d.first, d.yaw, 0))
                     : Optional.<SpawnPointData>empty();
-            if (d.field == Field.EXIT) end = point;
+            if (d.field == Field.EXIT) {
+                change = new Change("matchEndTeleportPoint", -1, -1);
+                end = point;
+            }
             else {
                 var list = switch (d.field) {
                     case RED -> red;
@@ -238,24 +294,78 @@ final class HardpointEditor {
                     case DYNAMIC -> dynamic;
                     default -> throw new IllegalStateException("Not a spawn field");
                 };
+                String array = d.field.name().toLowerCase(Locale.ROOT) + "Spawns";
                 if (point.isEmpty()) {
-                    if (!list.isEmpty()) list.remove(list.size() - 1);
+                    if (list.isEmpty()) return text("need_mark");
+                    change = new Change(array, list.size() - 1, -1);
+                    list.remove(list.size() - 1);
                 } else {
-                    list.removeIf(existing -> existing.getPosition().equals(d.first));
-                    list.add(point.get());
+                    int row = -1;
+                    for (int i = 0; i < list.size(); i++)
+                        if (list.get(i).getPosition().equals(d.first)) row = i;
+                    change = new Change(array, row, row < 0 ? list.size() : row);
+                    if (row < 0) list.add(point.get()); else list.set(row, point.get());
                 }
             }
         }
-        HardpointStorage.update(p, map, d.version, new HardpointDeployment(red, blue, dynamic, zones, end));
-        d.version = map.deploymentVersion();
+        var replacement = new HardpointDeployment(red, blue, dynamic, zones, end);
+        var bridge = HardpointAddon.MODE.instrument();
+        if (bridge.isPresent()) {
+            var operation = UUID.randomUUID();
+            int next = index;
+            var result = bridge.get().save(p, operation, map, d.revision, replacement, change, d.firstHit, d.secondHit,
+                    receipt -> finish(p, d, operation, receipt, next, false));
+            if (!result.success()) return submitted(p, d, operation, result);
+        } else HardpointStorage.update(p, map, d.version, d.revision, replacement, change);
+        d.refresh(map);
         d.zoneIndex(index, map.deployment());
         d.clearPicks();
         return text("saved");
     }
     static String problem(Draft d, HardpointMap map) {
+        if (d.queued != null) return "working";
         if (d.mapName.isEmpty()) return null;
         if (map == null || !map.deploymentVersion().equals(d.version)) return "stale";
         return HardpointStorage.editable(map) ? null : "locked";
+    }
+    private static Component submitted(ServerPlayer p, Draft d, UUID op, DeploymentResult result) {
+        if (!result.error().equals("queued")) return failure(result.error());
+        d.queued = op;
+        d.started = p.server.getTickCount();
+        return text("working");
+    }
+    private static Component failure(String error) {
+        return text(switch (error) {
+            case "denied", "expired" -> "permission";
+            case "stale", "source_conflict", "unknown_result" -> "stale";
+            case "write_blocked", "storage_locked", "recovery_required" -> "locked";
+            case "duplicate_map" -> "map_exists";
+            case "rate_limited" -> "rate_limited";
+            case "zero_x", "zero_y", "zero_z" -> "need_bounds";
+            case "unsafe", "invalid_target", "clearance", "top_face" -> "unsafe";
+            default -> "save_failed";
+        });
+    }
+    private static void finish(ServerPlayer p, Draft d, UUID operation, DeploymentResult result, int index, boolean create) {
+        if (current(p) != d || !operation.equals(d.queued)) return;
+        d.queued = null;
+        d.session = UUID.randomUUID();
+        try {
+            if (result.success()) {
+                var active = (HardpointMap) FpsMatchMapRegistry.findByName(HardpointAddon.GAME_TYPE,
+                        result.room().mapName()).orElseThrow();
+                var field = d.field;
+                d.select(active);
+                if (!create) d.field = field;
+                d.zoneIndex(index, active.deployment());
+                d.feedback = text("saved");
+            } else d.feedback = failure(result.error());
+            if (!d.field.paired()) p.displayClientMessage(d.feedback, true);
+            HardpointDeployNetwork.show(p, view(d), false);
+        } catch (RuntimeException failure) {
+            d.feedback = text("stale");
+            LogUtils.getLogger().warn("Hardpoint instrument must refresh after {}", operation, failure);
+        }
     }
     private static HardpointView view(Draft d) {
         var map = d.map();

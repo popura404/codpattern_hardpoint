@@ -53,7 +53,8 @@ def verifyHost = { File coreJarFile, expected256, expected512 ->
     }
 }
 verifyHost(coreJar, codpattern_sha256, codpattern_sha512)
-def hostCoordinate = "${codpattern_version}-${codpattern_sha256}"
+// Independent remap target prevents two add-ons writing the same ForgeGradle cache entry in parallel.
+def hostCoordinate = "${codpattern_version}-${codpattern_sha256.take(32)}"
 repositories {
     exclusiveContent {
         forRepository { repositories.ivy {
@@ -63,14 +64,14 @@ repositories {
             metadataSources { artifact() }
         } }
         forRepositories(fg.repository)
-        filter { includeModule 'local.codpattern', 'cod-pattern' }
+        filter { includeModule 'local.hardpoint', 'cod-pattern' }
     }
     maven { url = 'https://www.cursemaven.com'; content { includeGroup 'curse.maven' } }
 }
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.4.0'
-    implementation fg.deobf("local.codpattern:cod-pattern:${hostCoordinate}")
+    implementation fg.deobf("local.hardpoint:cod-pattern:${hostCoordinate}")
     implementation fg.deobf('curse.maven:timeless-and-classics-zero-1028108:6654541-sources-6654543')
 }
 
@@ -101,7 +102,14 @@ tasks.register('checkHardpointMinimap', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.cdp.codpattern.hardpoint.client.HardpointMinimapTest'
 }
-tasks.named('check') { dependsOn 'checkHardpointRules', 'checkHardpointMinimap' }
+tasks.register('checkHardpointDefinition', JavaExec) {
+    group = 'verification'
+    dependsOn testClasses
+    workingDir layout.buildDirectory.get().asFile
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.cdp.codpattern.hardpoint.v2.HardpointDefinitionTest'
+}
+tasks.named('check') { dependsOn 'checkHardpointRules', 'checkHardpointMinimap', 'checkHardpointDefinition' }
 
 if (hasProperty('baselineJar')) {
     def original = file(property('baselineJar'))

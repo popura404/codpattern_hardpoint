@@ -12,6 +12,7 @@ import com.cdp.codpattern.app.match.runtime.termination.*;
 import com.cdp.codpattern.fpsmatch.room.CodTdmRoomManager;
 import com.cdp.codpattern.hardpoint.HardpointAddon;
 import com.cdp.codpattern.hardpoint.storage.HardpointDeployment;
+import com.cdp.codpattern.hardpoint.storage.HardpointStorage;
 import com.cdp.codpattern.network.match.ModeRuntimeStatePacket;
 import com.cdp.codpattern.network.match.GamePhasePacket;
 import com.mojang.logging.LogUtils;
@@ -38,6 +39,7 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
     private final HardpointRoom room;
     private final ModeRoomHandle handle;
     private HardpointDeployment deployment = HardpointDeployment.EMPTY;
+    private HardpointStorage.MapData original;
     private UUID deploymentVersion = UUID.randomUUID();
     final HardpointMatch match;
 
@@ -71,7 +73,16 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
         replaceDeployment(deployment.withEndPoint(Optional.ofNullable(point)));
     }
 
-    public void replaceDeployment(HardpointDeployment value) {
+    public HardpointStorage.MapData originalDefinition() { return original; }
+    public void installDefinition(HardpointStorage.MapData data) {
+        if (!getMapName().equals(data.mapName()) || !getMapArea().equals(data.areaData())
+                || !getServerLevel().dimension().location().equals(data.levelName()))
+            throw new IllegalArgumentException("Hardpoint identity mismatch");
+        replaceDeployment(data.deployment());
+        original = data;
+    }
+
+    private void replaceDeployment(HardpointDeployment value) {
         Objects.requireNonNull(value);
         if (deployment.equals(value)) return;
         if (!match.waiting()) throw new IllegalStateException("The match layout is locked");

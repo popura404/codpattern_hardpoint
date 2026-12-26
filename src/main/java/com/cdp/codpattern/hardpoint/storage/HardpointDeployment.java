@@ -47,12 +47,18 @@ public record HardpointDeployment(List<SpawnPointData> redSpawns, List<SpawnPoin
         return new HardpointDeployment(redSpawns, blueSpawns, dynamicSpawns, zones, end);
     }
 
+    public List<String> missing() {
+        var issues = new ArrayList<String>();
+        if (redSpawns.isEmpty()) issues.add("missing_red");
+        if (blueSpawns.isEmpty()) issues.add("missing_blue");
+        if (dynamicSpawns.isEmpty()) issues.add("missing_dynamic");
+        if (zones.size() < 2) issues.add("missing_zones");
+        return List.copyOf(issues);
+    }
+
     public List<String> problems(HardpointMap map) {
         var issues = new ArrayList<String>();
-        if (redSpawns.isEmpty()) issues.add(PREFIX + "missing_red");
-        if (blueSpawns.isEmpty()) issues.add(PREFIX + "missing_blue");
-        if (dynamicSpawns.isEmpty()) issues.add(PREFIX + "missing_dynamic");
-        if (zones.size() < 2) issues.add(PREFIX + "missing_zones");
+        missing().forEach(key -> issues.add(PREFIX + key));
         try {
             validateBounds(map.getServerLevel().dimension().location(), map.getMapArea());
             if (allSpawns().anyMatch(p -> !isSafeAt(map.getServerLevel(), p)))
@@ -83,7 +89,7 @@ public record HardpointDeployment(List<SpawnPointData> redSpawns, List<SpawnPoin
         }
     }
 
-    void validateChange(HardpointMap map, HardpointDeployment previous) {
+    public void validateChange(HardpointMap map, HardpointDeployment previous) {
         var level = map.getServerLevel();
         validateBounds(level.dimension().location(), map.getMapArea());
         for (HardpointZone zone : zones)

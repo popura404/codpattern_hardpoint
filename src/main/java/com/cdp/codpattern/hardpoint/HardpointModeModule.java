@@ -5,6 +5,7 @@ import com.cdp.codpattern.app.match.extension.ModeHeldToolPreviewContributor;
 import com.cdp.codpattern.app.match.extension.ModeModule;
 import com.cdp.codpattern.app.match.model.*;
 import com.cdp.codpattern.hardpoint.deploy.HardpointPreview;
+import com.cdp.codpattern.hardpoint.deploy.HardpointInstrument;
 import com.cdp.codpattern.hardpoint.room.HardpointRuntimeProvider;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage;
 import net.minecraft.resources.ResourceLocation;
@@ -13,12 +14,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-enum HardpointModeModule implements ModeModule {
-    INSTANCE;
+public class HardpointModeModule implements ModeModule {
+    public Optional<HardpointInstrument> instrument() { return Optional.empty(); }
 
     @Override
     public ResourceLocation id() {
-        return new ResourceLocation(HardpointAddon.MOD_ID, "mode");
+        return ResourceLocation.fromNamespaceAndPath(HardpointAddon.MOD_ID, "mode");
     }
 
     @Override

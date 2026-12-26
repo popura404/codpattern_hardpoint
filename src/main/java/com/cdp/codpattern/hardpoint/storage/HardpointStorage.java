@@ -1,6 +1,7 @@
 package com.cdp.codpattern.hardpoint.storage;
 
 import com.cdp.codpattern.app.match.management.MapNameValidation;
+import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.persistence.CommonModeMapData;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.match.persistence.ModeMapMutationProvider;
@@ -13,6 +14,8 @@ import com.google.gson.JsonObject;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.Dynamic;
+import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.MapLike;
 import com.mojang.serialization.RecordBuilder;
@@ -48,8 +51,8 @@ public final class HardpointStorage implements ModeMapMutationProvider {
     public record MapData(int schemaVersion, String gameType, String mapName, ResourceLocation levelName,
                           AreaData areaData, Optional<SpawnPointData> matchEndTeleportPoint,
                           List<SpawnPointData> redSpawns, List<SpawnPointData> blueSpawns,
-                          Optional<List<SpawnPointData>> dynamicSpawns, List<HardpointZone> zones) {
-        public static final Codec<MapData> CODEC = RecordCodecBuilder.create(i -> i.group(
+                          Optional<List<SpawnPointData>> dynamicSpawns, List<HardpointZone> zones, JsonObject source) {
+        static final Codec<MapData> LAYOUT = RecordCodecBuilder.create(i -> i.group(
                 Codec.INT.fieldOf("schemaVersion").forGetter(MapData::schemaVersion),
                 Codec.STRING.fieldOf("gameType").forGetter(MapData::gameType),
                 Codec.STRING.fieldOf("mapName").forGetter(MapData::mapName),
@@ -62,7 +65,38 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 HardpointZone.CODEC.listOf().fieldOf("zones").forGetter(MapData::zones)
         ).apply(i, MapData::new));
 
+        // Keep the original JSON beside the validated typed projection. Saving a map must
+        // never reconstruct unknown array members from coordinate or display-name matches.
+        public static final Codec<MapData> CODEC = Codec.PASSTHROUGH.xmap(
+                input -> read(input.convert(JsonOps.INSTANCE).getValue().getAsJsonObject()),
+                data -> new Dynamic<>(JsonOps.INSTANCE, data.document()));
+
+        public MapData(int schemaVersion, String gameType, String mapName, ResourceLocation levelName,
+                       AreaData areaData, Optional<SpawnPointData> matchEndTeleportPoint,
+                       List<SpawnPointData> redSpawns, List<SpawnPointData> blueSpawns,
+                       Optional<List<SpawnPointData>> dynamicSpawns, List<HardpointZone> zones) {
+            this(schemaVersion, gameType, mapName, levelName, areaData, matchEndTeleportPoint,
+                    redSpawns, blueSpawns, dynamicSpawns, zones, null);
+        }
+
+        public static MapData read(JsonObject source) {
+            HardpointDefinition.check(source);
+            var typed = MapDefinitionCodec.decode(LAYOUT, source);
+            return typed.attach(source);
+        }
+
+        private MapData attach(JsonObject document) {
+            return new MapData(schemaVersion, gameType, mapName, levelName, areaData, matchEndTeleportPoint,
+                    redSpawns, blueSpawns, dynamicSpawns, zones, document);
+        }
+
+        @Override public JsonObject source() { return source == null ? null : source.deepCopy(); }
+        public JsonObject document() {
+            return source == null ? MapDefinitionCodec.encode(LAYOUT, this) : source();
+        }
+
         public MapData {
+            if (source != null) source = source.deepCopy();
             if (!HardpointAddon.GAME_TYPE.equals(gameType) || schemaVersion != SCHEMA_VERSION)
                 throw new IllegalArgumentException("Unsupported Hardpoint map type or schema version");
             var name = MapNameValidation.validate(mapName);
@@ -78,7 +112,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
             matchEndTeleportPoint = deployment.endPoint();
         }
 
-        private HardpointDeployment deployment() {
+        public HardpointDeployment deployment() {
             return new HardpointDeployment(redSpawns, blueSpawns, dynamicSpawns.orElseThrow(), zones, matchEndTeleportPoint);
         }
 
@@ -91,7 +125,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 throw new IllegalArgumentException("Map " + mapName + " belongs to " + levelName);
             }
             HardpointMap map = new HardpointMap(level, mapName, areaData);
-            map.replaceDeployment(deployment());
+            map.installDefinition(this);
             return map;
         }
     }
@@ -101,10 +135,11 @@ public final class HardpointStorage implements ModeMapMutationProvider {
         var holder = new SaveHolder.Builder<>(MapData.CODEC)
                 .withReadHandler(HardpointStorage::load)
                 .withWriteHandler(manager -> FpsMatchMapRegistry.listMaps(HardpointAddon.GAME_TYPE)
-                        .forEach(map -> INSTANCE.save(map, manager)))
+                        .forEach(map -> manager.saveMapInBatch(HardpointAddon.GAME_TYPE, map.getMapName(),
+                                () -> INSTANCE.save(map, manager))))
                 .build();
         event.registerMapData(MapData.class, new MapStorageRegistration(HardpointAddon.GAME_TYPE, HardpointAddon.MOD_ID,
-                DIRECTORY, List.of(), holder::decodeFromJson, null), holder);
+                DIRECTORY, List.of(), HardpointDefinition.POLICY, null), holder);
     }
 
     private static void load(MapData data) {
@@ -133,22 +168,32 @@ public final class HardpointStorage implements ModeMapMutationProvider {
     @Override
     public MapData capturePayload(BaseMap map) {
         HardpointMap room = (HardpointMap) map;
-        return data(room, room.deployment());
+        var typed = data(room, room.deployment());
+        var source = room.originalDefinition();
+        if (source == null) return typed;
+        var document = source.document();
+        if (!source.matchEndTeleportPoint().equals(typed.matchEndTeleportPoint()))
+            HardpointDefinition.writeEnd(document, typed.matchEndTeleportPoint());
+        return typed.attach(document);
     }
 
     @Override
     public void applyPayload(BaseMap map, Object payload) {
-        ((HardpointMap) map).replaceDeployment(((MapData) payload).deployment());
+        ((HardpointMap) map).installDefinition((MapData) payload);
     }
 
     @Override
     public HardpointMap createMap(ServerLevel level, CommonModeMapData common, Object payload) {
         var config = payload == null ? HardpointDeployment.EMPTY.withEndPoint(common.fallbackExitPoint())
                 : ((MapData) payload).deployment();
-        return new MapData(SCHEMA_VERSION, common.gameType(), common.mapName(),
+        var typed = new MapData(SCHEMA_VERSION, common.gameType(), common.mapName(),
                 ResourceLocation.parse(common.levelName()), common.areaData(), config.endPoint(),
-                config.redSpawns(), config.blueSpawns(), Optional.of(config.dynamicSpawns()), config.zones())
-                .instantiate(level);
+                config.redSpawns(), config.blueSpawns(), Optional.of(config.dynamicSpawns()), config.zones());
+        if (payload == null) return typed.instantiate(level);
+        var document = ((MapData) payload).document();
+        document.addProperty("mapName", common.mapName());
+        HardpointDefinition.area(document.getAsJsonObject("areaData"), common.areaData());
+        return MapData.read(document).instantiate(level);
     }
 
     @Override
@@ -167,22 +212,29 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 && FpsMatchMapRegistry.findByName(HardpointAddon.GAME_TYPE, map.getMapName()).orElse(null) == map;
     }
 
-    /** Commit on the server thread. Publish the new in-memory layout only after its atomic file write. */
-    public static void update(ServerPlayer admin, HardpointMap map, UUID expectedVersion, HardpointDeployment replacement) {
-        if (admin == null || !admin.hasPermissions(2) || !admin.server.isSameThread())
+    /** Original host only. Use its management reservation and atomic map writer. */
+    public static void update(ServerPlayer admin, HardpointMap map, UUID expectedVersion, String revision,
+                              HardpointDeployment replacement, HardpointDefinition.Change change) {
+        if (admin == null || !admin.hasPermissions(2) || !admin.isAlive() || !admin.server.isSameThread()
+                || !admin.getMainHandItem().is(com.cdp.codpattern.hardpoint.deploy.HardpointDeploymentTool.ITEM.get()))
             throw new IllegalStateException(HardpointDeployment.PREFIX + "permission");
         // Exit points may be marked in another dimension; all arena geometry stays map-local.
         if (admin.serverLevel() != map.getServerLevel()
                 && !replacement.withEndPoint(map.deployment().endPoint()).equals(map.deployment()))
             throw new IllegalArgumentException(HardpointDeployment.PREFIX + "dimension");
-        if (!editable(map)) throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
-        if (!map.deploymentVersion().equals(expectedVersion)) throw new IllegalStateException(HardpointDeployment.PREFIX + "stale");
+        if (!editable(map) || map.getMapTeams().hasMembers()) throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
+        if (!map.deploymentVersion().equals(expectedVersion) || revision.isBlank()
+                || !revision.equals(MapManagementService.revision(admin.server, map.roomId())))
+            throw new IllegalStateException(HardpointDeployment.PREFIX + "stale");
         replacement.validateChange(map, map.deployment());
         if (replacement.equals(map.deployment())) return;
 
+        var previous = INSTANCE.capturePayload(map);
+        var next = HardpointDefinition.legacy(previous, data(map, replacement), change);
         try (var ignored = ServerMapStorage.get(admin.server).beginManagement(HardpointAddon.GAME_TYPE)) {
-            FPSMCore.getInstance().getFPSMDataManager().saveData(data(map, replacement), map.getMapName(), true);
-            map.replaceDeployment(replacement);
+            HardpointDefinition.publishLegacy(previous, () ->
+                    FPSMCore.getInstance().getFPSMDataManager().saveData(next, map.getMapName(), true));
+            map.installDefinition(next);
         } catch (RuntimeException failure) {
             throw new IllegalStateException(HardpointDeployment.PREFIX + "save_failed", failure);
         }
@@ -197,7 +249,7 @@ public final class HardpointStorage implements ModeMapMutationProvider {
 
     @Override
     public JsonObject captureDefinition(BaseMap map) {
-        return MapDefinitionCodec.encode(MapData.CODEC, capturePayload(map));
+        return capturePayload(map).document();
     }
 
     @Override

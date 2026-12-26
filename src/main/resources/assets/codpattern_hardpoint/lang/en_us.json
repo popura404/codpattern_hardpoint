@@ -108,5 +108,18 @@
   "message.codpattern_hardpoint.invalid_map": "Map needs attention. %s",
   "message.codpattern_hardpoint.match_aborted": "The match was interrupted.",
   "message.codpattern_hardpoint.next_backpack": "Selected loadout will be equipped on your next spawn.",
-  "message.codpattern_hardpoint.respawning": "Respawning in %s seconds."
+  "deploy.codpattern_hardpoint.rate_limited": "Too many changes. Please try again shortly.",
+  "deployment.codpattern_hardpoint.hardpoint.spawns": "Spawns",
+  "deployment.codpattern_hardpoint.hardpoint.initial": "Initial spawns",
+  "deployment.codpattern_hardpoint.hardpoint.dynamic": "Respawn candidates",
+  "deployment.codpattern_hardpoint.hardpoint.rotation": "Rotation",
+  "deployment.codpattern_hardpoint.hardpoint.zone": "Hardpoints",
+  "deployment.codpattern_hardpoint.hardpoint.red": "Red",
+  "deployment.codpattern_hardpoint.hardpoint.blue": "Blue",
+  "deployment.codpattern_hardpoint.hardpoint.shared": "Shared",
+  "deployment.codpattern_hardpoint.hardpoint.global": "Map",
+  "deployment.codpattern_hardpoint.hardpoint.pos": "Position",
+  "deployment.codpattern_hardpoint.hardpoint.first": "First corner",
+  "deployment.codpattern_hardpoint.hardpoint.second": "Second corner",
+  "deployment.codpattern_hardpoint.hardpoint.name": "Hardpoint name"
 }

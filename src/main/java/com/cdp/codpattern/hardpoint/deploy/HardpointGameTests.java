@@ -62,7 +62,7 @@ import java.util.UUID;
 public final class HardpointGameTests {
     private HardpointGameTests() { }
 
-    @GameTest(template = "empty", timeoutTicks = 200)
+    @GameTest(template = "empty", timeoutTicks = 480)
     public static void deployReorderReloadAndPlay(GameTestHelper test) throws Exception {
         var level = test.getLevel();
         test.assertTrue(level.getServer() instanceof GameTestServer, "Run on an isolated GameTest server");
@@ -70,7 +70,7 @@ public final class HardpointGameTests {
         String mode = HardpointAddon.GAME_TYPE;
         test.assertTrue(GameModeRegistry.canonicalize("hp").equals(mode), "The lobby must discover Hardpoint");
         String name = "hp-test-" + UUID.randomUUID().toString().substring(0, 8);
-        BlockPos home = test.absolutePos(new BlockPos(0, 8, 0));
+        BlockPos home = test.absolutePos(BlockPos.ZERO).atY(level.getMaxBuildHeight() - 54);
         for (int x = -2; x <= 9; x++) {
             for (int z = -2; z <= 8; z++) {
                 var feet = home.offset(x, 0, z);
@@ -81,34 +81,74 @@ public final class HardpointGameTests {
         var red = player(level, "hp-red", true);
         var blue = player(level, "hp-blue", false);
         var online = onlinePlayers(level.getServer().getPlayerList());
-        var file = ServerMapStorage.get(level.getServer()).paths().map(HardpointStorage.DIRECTORY, name).resolve("map.json");
-        try {
+        var sequence = test.startSequence();
+        move(red, home);
+        level.addNewPlayer(red);
+        level.setBlockAndUpdate(home.offset(8, 3, 7), Blocks.STONE.defaultBlockState());
+        sequence.thenExecuteAfter(2, () -> {
             var tool = new ItemStack(HardpointDeploymentTool.ITEM.get());
+            tool.getOrCreateTag().putString("legacy", "keep");
             red.setItemInHand(InteractionHand.MAIN_HAND, tool);
             blue.setItemInHand(InteractionHand.MAIN_HAND, tool.copy());
             test.assertTrue(HardpointEditor.open(blue) == null, "Map editing requires operator permission");
             mark(red, home.offset(-1, -1, -1), false);
             mark(red, home.offset(8, 3, 7), true);
-            var view = act(red, HardpointEditor.Action.CREATE, name);
+            test.assertTrue(HardpointEditor.current(red).first != null && HardpointEditor.current(red).second != null,
+                    "Both solid corners must be marked");
+            act(red, HardpointEditor.Action.CREATE, name);
+        });
+        sequence.thenExecuteAfter(21, () -> {
+            var view = HardpointEditor.open(red);
             test.assertTrue(name.equals(view.mapName()), "Create from the two marked map corners: " + view.feedback().getString());
-            BlockPos first = home.offset(2, 0, 4), second = home.offset(6, 0, 4);
-            draw(red, first, "Courtyard");
+            draw(red, home.offset(2, 0, 4), "Courtyard");
+        });
+        sequence.thenExecuteAfter(21, () -> {
             act(red, HardpointEditor.Action.NEXT_ZONE, "");
-            draw(red, second, "Bridge");
-            view = act(red, HardpointEditor.Action.UP, "");
-            test.assertTrue(view.zones().equals(List.of("Bridge", "Courtyard")), "Moving a zone must change rotation order");
+            draw(red, home.offset(6, 0, 4), "Bridge");
+        });
+        sequence.thenExecuteAfter(21, () -> act(red, HardpointEditor.Action.UP, ""));
+        sequence.thenExecuteAfter(21, () -> {
+            var view = HardpointEditor.open(red);
+            test.assertTrue(view.zones().equals(List.of("Bridge", "Courtyard")),
+                    "Zone order " + view.zones() + " " + view.feedback().getString());
             setSpawn(red, "RED", home.offset(1, 0, 1));
-            setSpawn(red, "BLUE", home.offset(6, 0, 1));
-            BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
-            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
-            var openTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true);
+        });
+        sequence.thenExecuteAfter(21, () -> setSpawn(red, "BLUE", home.offset(6, 0, 1)));
+        BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
+        var openTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true);
+        sequence.thenExecuteAfter(21, () -> {
             level.setBlockAndUpdate(westRespawn, openTrapdoor);
             setSpawn(red, "DYNAMIC", westRespawn);
+        });
+        sequence.thenExecuteAfter(21, () -> {
+            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
             test.assertTrue(original.deployment().dynamicSpawns().isEmpty(),
                     "The deployment tool must reject an open trapdoor at foot level");
             level.setBlockAndUpdate(westRespawn, Blocks.AIR.defaultBlockState());
             setSpawn(red, "DYNAMIC", westRespawn);
-            setSpawn(red, "DYNAMIC", eastRespawn);
+        });
+        sequence.thenExecuteAfter(21, () -> setSpawn(red, "DYNAMIC", eastRespawn));
+        sequence.thenExecuteAfter(21, () -> {
+            test.assertTrue("keep".equals(red.getMainHandItem().getOrCreateTag().getString("legacy")), "Tool NBT");
+            try {
+                play(test, home, name, red, blue, online);
+            } catch (java.io.IOException error) {
+                throw new IllegalStateException(error);
+            }
+        });
+    }
+
+    private static void play(GameTestHelper test, BlockPos home, String name, ServerPlayer red, ServerPlayer blue,
+                             Map<UUID, ServerPlayer> online) throws java.io.IOException {
+        var level = test.getLevel();
+        var core = FPSMCore.getInstance();
+        String mode = HardpointAddon.GAME_TYPE;
+        var file = ServerMapStorage.get(level.getServer()).paths().map(HardpointStorage.DIRECTORY, name).resolve("map.json");
+        try {
+            BlockPos first = home.offset(2, 0, 4), second = home.offset(6, 0, 4);
+            BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
+            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
+            var openTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true);
             level.setBlockAndUpdate(westRespawn.above(), openTrapdoor);
             test.assertTrue(original.deployment().problems(original).contains(HardpointDeployment.PREFIX + "unsafe"),
                     "Map validation must detect an open trapdoor added above a saved spawn");
@@ -128,7 +168,7 @@ public final class HardpointGameTests {
             for (var p : List.of(red, blue)) {
                 p.setRespawnPosition(level.dimension(), home.offset(-2, 0, 1), 37f, true, false);
                 online.put(p.getUUID(), p);
-                level.addNewPlayer(p);
+                if (p != red) level.addNewPlayer(p);
                 var bags = BackpackConfigRepository.loadOrCreatePlayer(p.getUUID().toString(), ConfigPath.SERVERBACKPACK.getPath(p.server));
                 var bag = new BackpackConfig.Backpack("Hardpoint test");
                 bag.setItem_MAP("primary", BackpackConfig.itemDataP2);
@@ -323,6 +363,10 @@ public final class HardpointGameTests {
 
     private static void mark(ServerPlayer admin, BlockPos clicked, boolean second) {
         move(admin, clicked.above());
+        var trace = com.cdp.codpattern.app.match.deployment.DeploymentPicking.trace(admin.serverLevel(),
+                admin.getEyePosition(), new net.minecraft.world.phys.Vec3(0, -1, 0));
+        if (!trace.block().equals(clicked) || !trace.valid())
+            System.out.println("Hardpoint mark expected " + clicked + ", got " + trace);
         HardpointDeploymentTool.ITEM.get().handleWorldInteraction(admin, admin.getMainHandItem(),
                 second ? ToolInteractionAction.RIGHT_CLICK_BLOCK : ToolInteractionAction.LEFT_CLICK_BLOCK,
                 ToolInteractionHit.fromClicked(clicked, Direction.UP));
@@ -356,6 +400,7 @@ public final class HardpointGameTests {
             @Override public boolean hasPermissions(int level) { return admin && level <= 2; }
         };
         var connection = new Connection(PacketFlow.SERVERBOUND) {
+            @Override public boolean isConnected() { return true; }
             @Override public void send(Packet<?> packet) { }
             @Override public void send(Packet<?> packet, PacketSendListener listener) { }
         };
