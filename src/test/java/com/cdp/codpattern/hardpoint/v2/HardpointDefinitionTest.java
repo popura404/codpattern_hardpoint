@@ -6,6 +6,7 @@ import com.cdp.codpattern.app.match.deployment.api.DeploymentWriter.*;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.hardpoint.storage.HardpointDefinition;
+import com.cdp.codpattern.hardpoint.storage.HardpointLegacyBatchTest;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage.MapData;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -52,6 +53,7 @@ public final class HardpointDefinitionTest {
         flag.setBoolean(null, true);
         require(!net.minecraft.core.registries.BuiltInRegistries.REGISTRY.keySet().isEmpty(), "registries");
         var source = legacy();
+        HardpointLegacyBatchTest.verify(source);
         var read = MapData.read(source);
         require(read.deployment().dynamicSpawns().size() == 2, "missing supplies shared points");
         require(read.zones().get(0).contains(new BlockPos(6, 65, 6)), "same height includes feet");

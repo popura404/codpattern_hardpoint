@@ -137,7 +137,14 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 .withReadHandler(HardpointStorage::load)
                 .withWriteHandler(manager -> FpsMatchMapRegistry.listMaps(HardpointAddon.GAME_TYPE)
                         .forEach(map -> manager.saveMapInBatch(HardpointAddon.GAME_TYPE, map.getMapName(),
-                                () -> INSTANCE.save(map, manager))))
+                                () -> {
+                                    var snapshot = INSTANCE.capturePayload(map);
+                                    Runnable save = () -> manager.saveData(snapshot, map.getMapName(), true);
+                                    // Original host: compare the full snapshot with the exact document
+                                    // read by its writer. Bulk save must never act as an explicit exit edit.
+                                    if (HardpointAddon.MODE.instrument().isEmpty()) HardpointDefinition.publishLegacy(snapshot, save);
+                                    else save.run();
+                                })))
                 .build();
         event.registerMapData(MapData.class, new MapStorageRegistration(HardpointAddon.GAME_TYPE, HardpointAddon.MOD_ID,
                 DIRECTORY, List.of(), HardpointDefinition.POLICY, null), holder);

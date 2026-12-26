@@ -28,6 +28,8 @@ public final class HardpointDefinition {
     private HardpointDefinition() {}
 
     public static final MapStorageRegistration.DefinitionPolicy POLICY = new MapStorageRegistration.DefinitionPolicy() {
+        // The original 0.11.0b interface has no such method. Keep the same implementation loadable there.
+        public boolean requireUnchangedBatchDefinition() { return true; }
         @Override public void accept(JsonObject definition) { MapData.read(definition); }
         @Override public void preserveExtensions(JsonObject previous, JsonObject encoded) {
             var baseline = LEGACY_BASE.get();
