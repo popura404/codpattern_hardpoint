@@ -1,5 +1,6 @@
 package com.cdp.codpattern.hardpoint.storage;
 
+import com.cdp.codpattern.app.match.deployment.DeploymentPicking;
 import com.cdp.codpattern.hardpoint.room.HardpointMap;
 import com.phasetranscrystal.fpsmatch.core.data.AreaData;
 import com.phasetranscrystal.fpsmatch.core.data.SpawnPointData;
@@ -60,8 +61,15 @@ public record HardpointDeployment(List<SpawnPointData> redSpawns, List<SpawnPoin
         var issues = new ArrayList<String>();
         missing().forEach(key -> issues.add(PREFIX + key));
         try {
-            validateBounds(map.getServerLevel().dimension().location(), map.getMapArea());
-            if (allSpawns().anyMatch(p -> !isSafeAt(map.getServerLevel(), p)))
+            var level = map.getServerLevel();
+            validateBounds(level.dimension().location(), map.getMapArea());
+            if (zones.stream().map(HardpointZone::captureArea)
+                    .anyMatch(area -> !inWorld(level, area.pos1()) || !inWorld(level, area.pos2())))
+                issues.add(PREFIX + "outside");
+            // A start vote can come from the lobby. Read the arena terrain before the
+            // editor's loaded-only check, keeping both spawn physics and hazard checks.
+            if (allSpawns().anyMatch(p -> !isSafeAt(level, p)
+                    || !DeploymentPicking.standing(level, p.getPosition(), null).isEmpty()))
                 issues.add(PREFIX + "unsafe");
         } catch (IllegalArgumentException e) {
             issues.add(e.getMessage());
@@ -87,20 +95,6 @@ public record HardpointDeployment(List<SpawnPointData> redSpawns, List<SpawnPoin
                 throw error("outside");
             if (!positions.add(p.getPosition())) throw error("duplicate_spawn");
         }
-    }
-
-    public void validateChange(HardpointMap map, HardpointDeployment previous) {
-        var level = map.getServerLevel();
-        validateBounds(level.dimension().location(), map.getMapArea());
-        for (HardpointZone zone : zones)
-            if (!inWorld(level, zone.captureArea().pos1()) || !inWorld(level, zone.captureArea().pos2())) throw error("outside");
-        var oldSpawns = new HashSet<>(previous.allSpawns().toList());
-        if (allSpawns().anyMatch(p -> !oldSpawns.contains(p) && !isSafeAt(level, p)))
-            throw error("unsafe");
-        endPoint.filter(p -> !previous.endPoint().equals(endPoint)).ifPresent(p -> {
-            var destination = level.getServer().getLevel(p.getDimension());
-            if (destination == null || !isSafeAt(destination, p)) throw error("unsafe");
-        });
     }
 
     private Stream<SpawnPointData> allSpawns() {

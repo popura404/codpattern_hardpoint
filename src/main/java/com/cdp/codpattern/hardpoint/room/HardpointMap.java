@@ -40,7 +40,6 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
     private final ModeRoomHandle handle;
     private HardpointDeployment deployment = HardpointDeployment.EMPTY;
     private HardpointStorage.MapData original;
-    private UUID deploymentVersion = UUID.randomUUID();
     final HardpointMatch match;
 
     public HardpointMap(ServerLevel level, String name, AreaData area) {
@@ -66,7 +65,6 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
     public java.util.OptionalLong activeStartVoteId() { return match.vote.activeId(); }
     public boolean isWarmingUp() { return match.warmingUp(); }
     public HardpointDeployment deployment() { return deployment; }
-    public UUID deploymentVersion() { return deploymentVersion; }
     public boolean isDeploymentEditable() { return match.waiting() && !recoveryBlocked(); }
     public Optional<SpawnPointData> matchEndTeleportPoint() { return deployment.endPoint(); }
     @Override public void setMatchEndTeleportPoint(SpawnPointData point) {
@@ -92,7 +90,6 @@ public final class HardpointMap extends BaseMap implements ModeRoomBackedMap, En
             team.clearPlayerSpawnPointAssignments();
         }
         deployment = value;
-        deploymentVersion = UUID.randomUUID();
         match.clearReady();
     }
 

@@ -1,30 +1,27 @@
 package com.cdp.codpattern.hardpoint;
 
 import com.cdp.codpattern.app.match.editor.ModeEndTeleportSupport;
-import com.cdp.codpattern.app.match.extension.ModeHeldToolPreviewContributor;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentProvider;
 import com.cdp.codpattern.app.match.extension.ModeModule;
 import com.cdp.codpattern.app.match.model.*;
-import com.cdp.codpattern.hardpoint.deploy.HardpointPreview;
-import com.cdp.codpattern.hardpoint.deploy.HardpointInstrument;
 import com.cdp.codpattern.hardpoint.room.HardpointRuntimeProvider;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage;
+import com.cdp.codpattern.hardpoint.v2.HardpointProvider;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-public class HardpointModeModule implements ModeModule {
-    public Optional<HardpointInstrument> instrument() { return Optional.empty(); }
-
+public final class HardpointModeModule implements ModeModule {
     @Override
     public ResourceLocation id() {
         return ResourceLocation.fromNamespaceAndPath(HardpointAddon.MOD_ID, "mode");
     }
 
     @Override
-    public List<ModeHeldToolPreviewContributor> heldToolPreviewContributors() {
-        return List.of(HardpointPreview.INSTANCE);
+    public List<DeploymentProvider> deploymentProviders() {
+        return List.of(HardpointProvider.INSTANCE);
     }
 
     @Override

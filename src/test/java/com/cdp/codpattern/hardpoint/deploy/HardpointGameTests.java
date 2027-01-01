@@ -1,6 +1,11 @@
 package com.cdp.codpattern.hardpoint.deploy;
 
 import com.cdp.codpattern.app.match.GameModeRegistry;
+import com.cdp.codpattern.app.match.ModeModules;
+import com.cdp.codpattern.app.match.deployment.DeploymentSessionService;
+import com.cdp.codpattern.hardpoint.v2.HardpointConcurrentGameTests;
+import com.cdp.codpattern.hardpoint.v2.HardpointDeploymentGameTests;
+import com.cdp.codpattern.hardpoint.v2.HardpointProvider;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.management.MapMutationService;
 import com.cdp.codpattern.app.match.runtime.termination.ForceEndCoordinator;
@@ -22,14 +27,11 @@ import com.cdp.codpattern.hardpoint.room.HardpointMap;
 import com.cdp.codpattern.hardpoint.storage.HardpointDeployment;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage;
 import com.mojang.authlib.GameProfile;
-import com.phasetranscrystal.fpsmatch.common.item.tool.ToolInteractionAction;
-import com.phasetranscrystal.fpsmatch.common.item.tool.ToolInteractionHit;
 import com.phasetranscrystal.fpsmatch.core.FPSMCore;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.entity.ShootResult;
 import com.tacz.guns.api.event.common.GunFireEvent;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestServer;
@@ -70,9 +72,16 @@ public final class HardpointGameTests {
     public static void deployReorderReloadAndPlay(GameTestHelper test) throws Exception {
         var level = test.getLevel();
         test.assertTrue(level.getServer() instanceof GameTestServer, "Run on an isolated GameTest server");
-        test.assertTrue(HardpointAddon.MODE.instrument().isPresent() != Boolean.getBoolean("hardpoint.test.original"),
-                "Unexpected host API generation");
-        var core = FPSMCore.getInstance();
+        var catalog = ModeModules.catalog();
+        var frozen = catalog.deploymentProvider(HardpointAddon.GAME_TYPE).orElseThrow();
+        test.assertTrue(catalog.deploymentProviders().values().stream()
+                        .filter(p -> p.descriptor().mode().equals(HardpointAddon.GAME_TYPE)).count() == 1
+                        && catalog.deploymentProvider("hp").orElseThrow() == frozen
+                        && frozen.reader() == HardpointProvider.INSTANCE
+                        && frozen.descriptor().equals(HardpointProvider.INSTANCE.descriptor())
+                        && frozen.writer().isPresent() && frozen.validator().isPresent()
+                        && catalog.deployment(HardpointAddon.GAME_TYPE).isEmpty(),
+                "Exactly one unified provider, canonical alias and no V1 writer");
         String mode = HardpointAddon.GAME_TYPE;
         test.assertTrue(GameModeRegistry.canonicalize("hp").equals(mode), "The lobby must discover Hardpoint");
         String name = "hp-test-" + UUID.randomUUID().toString().substring(0, 8);
@@ -91,64 +100,13 @@ public final class HardpointGameTests {
         move(red, home);
         level.addNewPlayer(red);
         level.setBlockAndUpdate(home.offset(8, 3, 7), Blocks.STONE.defaultBlockState());
-        sequence.thenExecuteAfter(2, () -> {
-            var tool = new ItemStack(HardpointDeploymentTool.ITEM.get());
-            tool.getOrCreateTag().putString("legacy", "keep");
-            red.setItemInHand(InteractionHand.MAIN_HAND, tool);
-            blue.setItemInHand(InteractionHand.MAIN_HAND, tool.copy());
-            test.assertTrue(HardpointEditor.open(blue) == null, "Map editing requires operator permission");
-            mark(red, home.offset(-1, -1, -1), false);
-            mark(red, home.offset(8, 3, 7), true);
-            test.assertTrue(HardpointEditor.current(red).first != null && HardpointEditor.current(red).second != null,
-                    "Both solid corners must be marked");
-            act(red, HardpointEditor.Action.CREATE, name);
-            test.assertTrue((HardpointEditor.current(red).queued != null) == HardpointAddon.MODE.instrument().isPresent(),
-                    "Only a V2 host may queue creation");
-        });
+        online.put(red.getUUID(), red);
+        online.put(blue.getUUID(), blue);
+        move(blue, home.offset(0, 0, 1));
+        level.addNewPlayer(blue);
+        HardpointDeploymentGameTests.check(test, sequence, red, blue, home, name);
+        HardpointConcurrentGameTests.check(test, sequence, red, name, online);
         sequence.thenExecuteAfter(21, () -> {
-            var view = HardpointEditor.open(red);
-            test.assertTrue(name.equals(view.mapName()), "Create from the two marked map corners: " + view.feedback().getString());
-            draw(red, home.offset(2, 0, 4), "Courtyard");
-        });
-        sequence.thenExecuteAfter(21, () -> {
-            act(red, HardpointEditor.Action.NEXT_ZONE, "");
-            draw(red, home.offset(6, 0, 4), "Bridge");
-        });
-        sequence.thenExecuteAfter(21, () -> act(red, HardpointEditor.Action.UP, ""));
-        sequence.thenExecuteAfter(21, () -> {
-            var view = HardpointEditor.open(red);
-            test.assertTrue(view.zones().equals(List.of("Bridge", "Courtyard")),
-                    "Zone order " + view.zones() + " " + view.feedback().getString());
-            setSpawn(red, "RED", home.offset(1, 0, 1));
-        });
-        sequence.thenExecuteAfter(21, () -> setSpawn(red, "BLUE", home.offset(6, 0, 1)));
-        BlockPos westRespawn = home.offset(1, 0, 2), eastRespawn = home.offset(6, 0, 2);
-        var openTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true);
-        sequence.thenExecuteAfter(21, () -> {
-            level.setBlockAndUpdate(westRespawn, openTrapdoor);
-            setSpawn(red, "DYNAMIC", westRespawn);
-        });
-        sequence.thenExecuteAfter(21, () -> {
-            var original = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
-            test.assertTrue(original.deployment().dynamicSpawns().isEmpty(),
-                    "The deployment tool must reject an open trapdoor at foot level");
-            level.setBlockAndUpdate(westRespawn, Blocks.AIR.defaultBlockState());
-            setSpawn(red, "DYNAMIC", westRespawn);
-        });
-        sequence.thenExecuteAfter(21, () -> setSpawn(red, "DYNAMIC", eastRespawn));
-        sequence.thenExecuteAfter(21, () -> {
-            setSpawn(red, "EXIT", home);
-            var active = (HardpointMap) core.getMapByTypeWithName(mode, name).orElseThrow();
-            test.assertTrue(active.matchEndTeleportPoint().map(e -> e.getPosition().equals(home)).orElse(false),
-                    "Set exit " + HardpointEditor.open(red).feedback().getString());
-            var result = act(red, HardpointEditor.Action.DELETE, "");
-            test.assertTrue(active.matchEndTeleportPoint().isEmpty(), "Clear exit " + result.feedback().getString());
-        });
-        if (HardpointAddon.MODE.instrument().isPresent()) {
-            com.cdp.codpattern.hardpoint.v2.HardpointConcurrentGameTests.check(test, sequence, red, name);
-        }
-        sequence.thenExecuteAfter(21, () -> {
-            test.assertTrue("keep".equals(red.getMainHandItem().getOrCreateTag().getString("legacy")), "Tool NBT");
             try {
                 play(test, home, name, red, blue, online);
             } catch (java.io.IOException error) {
@@ -173,7 +131,14 @@ public final class HardpointGameTests {
                     "Map validation must detect an open trapdoor added above a saved spawn");
             level.setBlockAndUpdate(westRespawn.above(), Blocks.AIR.defaultBlockState());
             test.assertTrue(original.deployment().problems(original).isEmpty(), "Drawn map must pass deployment checks");
-            test.assertTrue(original.deployment().dynamicSpawns().size() == 2, "Tool keeps a separate shared respawn pool");
+            test.assertTrue(original.deployment().dynamicSpawns().size() == 2, "Independent shared respawn pool");
+            level.setBlockAndUpdate(westRespawn.below(), Blocks.MAGMA_BLOCK.defaultBlockState());
+            test.assertTrue(original.deployment().problems(original).contains(HardpointDeployment.PREFIX + "unsafe"),
+                    "Dangerous ground cannot pass live start checks");
+            var summary = MapManagementService.deploymentSummary(level.getServer(), original.roomId(),
+                    MapManagementService.revision(level.getServer(), original.roomId()));
+            test.assertTrue(summary.status().equals("ready"), "A summary checks completeness only");
+            level.setBlockAndUpdate(westRespawn.below(), Blocks.STONE.defaultBlockState());
             core.unregisterMap(original);
             HardpointStorage.INSTANCE.retire(original);
             // Simulate a third-party writer on this disposable GameTest map, while unloaded.
@@ -190,35 +155,32 @@ public final class HardpointGameTests {
             blue.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             move(red, home);
             move(blue, home.offset(0, 0, 1));
-            for (var p : List.of(red, blue)) {
-                p.setRespawnPosition(level.dimension(), home.offset(-2, 0, 1), 37f, true, false);
-                online.put(p.getUUID(), p);
-                if (p != red) level.addNewPlayer(p);
-                var bags = BackpackConfigRepository.loadOrCreatePlayer(p.getUUID().toString(), ConfigPath.SERVERBACKPACK.getPath(p.server));
-                var bag = new BackpackConfig.Backpack("Hardpoint test");
-                bag.setItem_MAP("primary", BackpackConfig.itemDataP2);
-                bags.getBackpacks_MAP().put(1, bag);
-                bags.setSelectedBackpack(1);
-                var floor = p.blockPosition().below();
-                var originalFloor = level.getBlockState(floor);
-                try {
-                    level.setBlockAndUpdate(floor, Blocks.AIR.defaultBlockState());
-                    var team = p == red ? "red" : "blue";
-                    var admission = map.roomHandle().lifecyclePort().checkTransferAdmission(p, JoinRoomRequest.team(team));
-                    test.assertTrue(admission.success() && !map.hasRegisteredMember(p),
-                            "Airborne admission check must preserve the roster");
-                    test.assertTrue(ModeRoomInteractionService.joinRoom(p, map.roomId().encode(), team).success()
-                            && map.hasRegisteredMember(p), "Players can join while airborne");
-                } finally {
-                    level.setBlockAndUpdate(floor, originalFloor);
-                }
-                test.assertTrue(map.roomHandle().readyPort().orElseThrow().setPlayerReady(p, true), "Ready control");
-            }
-            BackpackConfigRepository.save();
             var votes = map.roomHandle().votePort().orElseThrow();
-            test.assertTrue(votes.initiateStartVote(red.getUUID()), "Start through the normal vote");
-            long voteId = map.activeStartVoteId().orElseThrow();
-            for (var p : List.of(red, blue)) votes.submitVoteResponse(p.getUUID(), voteId, true);
+            HardpointDeploymentGameTests.occupied(test, red, map.roomId(), () -> {
+                for (var p : List.of(red, blue)) {
+                    p.setRespawnPosition(level.dimension(), home.offset(-2, 0, 1), 37f, true, false);
+                    online.put(p.getUUID(), p);
+                    equip(p);
+                    var floor = p.blockPosition().below();
+                    var originalFloor = level.getBlockState(floor);
+                    try {
+                        level.setBlockAndUpdate(floor, Blocks.AIR.defaultBlockState());
+                        var team = p == red ? "red" : "blue";
+                        var admission = map.roomHandle().lifecyclePort().checkTransferAdmission(p, JoinRoomRequest.team(team));
+                        test.assertTrue(admission.success() && !map.hasRegisteredMember(p),
+                                "Airborne admission check must preserve the roster");
+                        test.assertTrue(ModeRoomInteractionService.joinRoom(p, map.roomId().encode(), team).success()
+                                && map.hasRegisteredMember(p), "Players can join while airborne");
+                    } finally {
+                        level.setBlockAndUpdate(floor, originalFloor);
+                    }
+                    test.assertTrue(map.roomHandle().readyPort().orElseThrow().setPlayerReady(p, true), "Ready control");
+                }
+                BackpackConfigRepository.save();
+                test.assertTrue(votes.initiateStartVote(red.getUUID()), "Start through the normal vote");
+                long voteId = map.activeStartVoteId().orElseThrow();
+                for (var p : List.of(red, blue)) votes.submitVoteResponse(p.getUUID(), voteId, true);
+            });
             var ticks = new MatchTicks(map);
             var room = (ModeRoomReadPort) map.roomHandle().summaryPort();
             test.assertTrue("COUNTDOWN".equals(ticks.phase(red)) && ticks.snapshot(red).remainingTimeTicks() == 200
@@ -379,12 +341,12 @@ public final class HardpointGameTests {
             var removed = MapMutationService.delete(server, newRoom, MapManagementService.revision(server, newRoom));
             test.assertTrue(removed.outcome() == MapMutationService.Outcome.DELETED && !Files.exists(destination)
                     && !core.isRegistered(mode, newRoom.mapName()), "Archive " + removed);
-            System.out.println("Hardpoint passed: instrument, exit + clear, reload, normal 250, forfeit, forced end, "
-                    + "recovery, logout, rename, unknown fields, stale delete and archive"
-                    + ", expansion=" + HardpointAddon.MODE.instrument().isPresent());
+            com.mojang.logging.LogUtils.getLogger().info("Hardpoint passed: unified placement, exit + clear, reload, normal 250, forfeit, forced end, "
+                    + "recovery, logout, rename, unknown fields, stale delete and archive");
         } finally {
             for (var p : List.of(red, blue)) {
                 if (core.getMapByPlayerWithSpec(p).isPresent()) ModeRoomInteractionService.leaveRoom(p);
+                DeploymentSessionService.logout(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent(p));
                 if (online.remove(p.getUUID()) != null) level.removePlayerImmediately(p, Entity.RemovalReason.DISCARDED);
             }
             core.getMapByTypeWithName(mode, name).ifPresent(map -> {
@@ -418,37 +380,20 @@ public final class HardpointGameTests {
         }
     }
 
-    private static void draw(ServerPlayer admin, BlockPos pos, String name) {
-        mark(admin, pos.below(), false);
-        mark(admin, pos.offset(1, -1, 1), true);
-        act(admin, HardpointEditor.Action.SAVE, name);
-    }
-
-    private static void setSpawn(ServerPlayer admin, String team, BlockPos pos) {
-        act(admin, HardpointEditor.Action.FIELD, team);
-        mark(admin, pos.below(), false);
-    }
-
-    private static HardpointView act(ServerPlayer admin, HardpointEditor.Action action, String value) {
-        return HardpointEditor.act(admin, HardpointEditor.open(admin).session(), action, value);
-    }
-
-    private static void mark(ServerPlayer admin, BlockPos clicked, boolean second) {
-        move(admin, clicked.above());
-        var trace = com.cdp.codpattern.app.match.deployment.DeploymentPicking.trace(admin.serverLevel(),
-                admin.getEyePosition(), new net.minecraft.world.phys.Vec3(0, -1, 0));
-        if (!trace.block().equals(clicked) || !trace.valid())
-            System.out.println("Hardpoint mark expected " + clicked + ", got " + trace);
-        HardpointDeploymentTool.ITEM.get().handleWorldInteraction(admin, admin.getMainHandItem(),
-                second ? ToolInteractionAction.RIGHT_CLICK_BLOCK : ToolInteractionAction.LEFT_CLICK_BLOCK,
-                ToolInteractionHit.fromClicked(clicked, Direction.UP));
-    }
-
     private static void move(ServerPlayer player, BlockPos feet) {
         player.moveTo(feet.getX() + .5, feet.getY(), feet.getZ() + .5, 0, 0);
     }
 
-    private static final class MatchTicks {
+    static void equip(ServerPlayer player) {
+        var bags = BackpackConfigRepository.loadOrCreatePlayer(player.getUUID().toString(),
+                ConfigPath.SERVERBACKPACK.getPath(player.server));
+        var bag = new BackpackConfig.Backpack("Hardpoint test");
+        bag.setItem_MAP("primary", BackpackConfig.itemDataP2);
+        bags.getBackpacks_MAP().put(1, bag);
+        bags.setSelectedBackpack(1);
+    }
+
+    static final class MatchTicks {
         private final HardpointMap map;
         private long time;
         MatchTicks(HardpointMap map) { this.map = map; time = map.getServerLevel().getGameTime(); }
@@ -468,8 +413,16 @@ public final class HardpointGameTests {
     }
 
     public static ServerPlayer player(ServerLevel level, String name, boolean admin) {
-        var p = new ServerPlayer(level.getServer(), level, new GameProfile(UUID.randomUUID(), name)) {
-            @Override public boolean hasPermissions(int level) { return admin && level <= 2; }
+        return player(level, name, () -> admin);
+    }
+
+    public static ServerPlayer player(ServerLevel level, String name, java.util.function.BooleanSupplier admin) {
+        return player(level, new GameProfile(UUID.randomUUID(), name), admin);
+    }
+
+    public static ServerPlayer player(ServerLevel level, GameProfile profile, java.util.function.BooleanSupplier admin) {
+        var p = new ServerPlayer(level.getServer(), level, profile) {
+            @Override public boolean hasPermissions(int level) { return admin.getAsBoolean() && level <= 2; }
         };
         var connection = new Connection(PacketFlow.SERVERBOUND) {
             @Override public boolean isConnected() { return true; }
@@ -487,7 +440,7 @@ public final class HardpointGameTests {
 
     /** Supply the same online UUID lookup CDP uses on a dedicated server without creating remote clients. */
     @SuppressWarnings("unchecked")
-    private static Map<UUID, ServerPlayer> onlinePlayers(PlayerList list) throws IllegalAccessException {
+    public static Map<UUID, ServerPlayer> onlinePlayers(PlayerList list) throws IllegalAccessException {
         for (var field : PlayerList.class.getDeclaredFields()) {
             String type = field.getGenericType().getTypeName();
             if (Map.class.isAssignableFrom(field.getType()) && type.contains("java.util.UUID") && type.contains("ServerPlayer")) {

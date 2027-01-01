@@ -1,5 +1,6 @@
 package com.cdp.codpattern.hardpoint.v2;
 
+import com.cdp.codpattern.app.match.deployment.DeploymentBatch;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentValidator.Purpose;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentWriter.*;
@@ -8,6 +9,8 @@ import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.hardpoint.storage.HardpointDefinition;
 import com.cdp.codpattern.hardpoint.storage.HardpointLegacyBatchTest;
 import com.cdp.codpattern.hardpoint.storage.HardpointStorage.MapData;
+import com.cdp.codpattern.hardpoint.storage.HardpointZone;
+import com.phasetranscrystal.fpsmatch.core.data.AreaData;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -108,8 +111,89 @@ public final class HardpointDefinitionTest {
         rejects(() -> MapData.read(malformed));
         rejects(() -> HardpointDefinition.POLICY.preserveExtensions(source, updated));
         rejects(() -> EDIT.prepare(new Base(old.room(), REV, old.dimension(), source, empty, old.elements()), reorder));
+        oldSpawns(source, empty);
+        zoneBoundaries();
         System.out.println("Hardpoint definition: legacy/empty, reorder, IDs, unknown fields, safe drafts and conflicts passed");
         measure();
+    }
+
+    private static void oldSpawns(JsonObject legacy, JsonObject explicitEmpty) {
+        for (var source : List.of(legacy, explicitEmpty)) {
+            var baseline = base(source);
+            var before = MapData.read(source);
+            var withoutRed = baseline.elements().stream().filter(e -> !e.scope().equals("red")).toList();
+            var clear = result(withoutRed, "initial", "red");
+            var prepared = EDIT.prepare(baseline, clear);
+            var saved = prepared.persisted();
+            require(EDIT.validate(prepared, clear, Purpose.SAVE).isEmpty(), "incomplete draft");
+            require(EDIT.validate(prepared, clear, Purpose.START).stream().anyMatch(i -> i.code().equals("missing_red")),
+                    "start requires both teams");
+            require(saved.has("dynamicSpawns") && MapData.read(saved).deployment().dynamicSpawns()
+                    .equals(before.deployment().dynamicSpawns()), "dynamic default must freeze before red is cleared");
+            require(saved.getAsJsonArray("redSpawns").isEmpty(), "red not cleared");
+            for (String key : List.of("blueSpawns", "matchEndTeleportPoint", "zones", "future", "areaData"))
+                require(saved.get(key).toString().equals(source.get(key).toString()), "clearing red edited " + key);
+            var oldDynamic = withoutRed.stream().filter(e -> e.layer().equals("dynamic")).toList();
+            var newDynamic = HardpointProvider.elements(MapData.read(saved), "new-revision").stream()
+                    .filter(e -> e.layer().equals("dynamic")).toList();
+            require(newDynamic.equals(oldDynamic), "materialization lost shared ID or orientation");
+            if (!source.has("dynamicSpawns")) {
+                var derived = saved.getAsJsonArray("dynamicSpawns").get(0).getAsJsonObject();
+                require(!derived.has("hidden") && derived.get("Yaw").getAsInt() == 719,
+                        "shared spawn leaked team metadata or lost raw yaw");
+            }
+        }
+        var conflict = legacy.deepCopy();
+        conflict.getAsJsonArray("blueSpawns").get(0).getAsJsonObject().add("Position",
+                conflict.getAsJsonArray("redSpawns").get(0).getAsJsonObject().get("Position").deepCopy());
+        rejects(() -> MapData.read(conflict));
+        var duplicateDynamic = legacy.deepCopy();
+        duplicateDynamic.add("dynamicSpawns", legacy.getAsJsonArray("redSpawns").deepCopy());
+        MapData.read(duplicateDynamic);
+        duplicateDynamic.getAsJsonArray("dynamicSpawns").add(duplicateDynamic.getAsJsonArray("dynamicSpawns").get(0).deepCopy());
+        rejects(() -> MapData.read(duplicateDynamic));
+        var ids = legacy.deepCopy();
+        for (var zone : ids.getAsJsonArray("zones")) zone.getAsJsonObject().addProperty(HardpointDefinition.ID, "duplicate");
+        rejects(() -> MapData.read(ids));
+        var malformed = legacy.deepCopy();
+        malformed.addProperty("dynamicSpawns", "invalid");
+        rejects(() -> MapData.read(malformed));
+        System.out.println("PASS Hardpoint 2 legacy forms, partition clear, independent IDs, overlap, malformed and duplicate data");
+    }
+
+    private static void zoneBoundaries() {
+        var p = new BlockPos(7, 64, 7);
+        var flat = new AreaData(p, p);
+        var same = new HardpointZone("  " + "A".repeat(32) + "  ", flat);
+        require(same.name().length() == 32 && same.contains(p) && same.contains(p.above())
+                && !same.contains(p.above(2)), "single-block capture area");
+        var high = new HardpointZone("High", new AreaData(p.above(3), p));
+        require(high.contains(p) && high.contains(p.above(3)) && !high.contains(p.above(4)), "real multi-storey extent");
+        var descriptor = HardpointProvider.INSTANCE.descriptor();
+        var layer = descriptor.layer("zone");
+        require(layer.boxHeight().extra(64, 64) == 1 && layer.boxHeight().extra(64, 67) == 0, "preview height");
+        var flatTop = new Element("top", "zone", "global", Map.of("first", p, "second", p),
+                0, 0, Map.of("name", List.of("Roof")));
+        var tower = new Element("tower", "zone", "global", Map.of("first", p.above(3), "second", p),
+                0, 0, Map.of("name", List.of("Tower")));
+        require(DeploymentBatch.outsideAnchor(descriptor, layer, flatTop, p.below(), p) != null
+                && DeploymentBatch.outsideAnchor(descriptor, layer, flatTop, p, p.above()) == null
+                && DeploymentBatch.outsideAnchor(descriptor, layer, tower, p.above(3), p) == null,
+                "range preview diverges from capture area");
+        for (var name : List.of("  ", "a".repeat(33), "a\tb", "a\n")) rejects(() -> new HardpointZone(name, flat));
+        var source = legacy();
+        source.getAsJsonArray("zones").get(0).getAsJsonObject().addProperty("name", "  Old name  ");
+        var old = base(source);
+        var next = new ArrayList<>(old.elements());
+        var item = next.get(4);
+        next.set(4, new Element(item.id(), item.layer(), item.scope(), Map.of("first", p, "second", p),
+                0, 0, item.fields()));
+        var moved = EDIT.prepare(old, result(next, "zone", "global")).persisted();
+        var zone = moved.getAsJsonArray("zones").get(0).getAsJsonObject();
+        require(zone.get("name").getAsString().equals("  Old name  ") && zone.get("foreign").getAsInt() == 12
+                && zone.getAsJsonObject("area").get("custom").getAsString().equals("X")
+                && zone.get(HardpointDefinition.ID).getAsString().equals(item.id()), "move altered old metadata");
+        System.out.println("PASS Hardpoint zone name, single-block, multi-storey, old name and opaque metadata boundaries");
     }
 
     private static void measure() {
@@ -155,8 +239,16 @@ public final class HardpointDefinitionTest {
             System.out.printf("Hardpoint CPU us run %d, 320 elements prepare+validate, n=100 p50=%d p95=%d p99=%d max=%d%n",
                     run, samples[49], samples[94], samples[98], samples[99]);
         }
-        source.getAsJsonArray("dynamicSpawns").add(new JsonObject());
-        rejects(() -> MapData.read(source));
+        for (String key : HardpointDefinition.ARRAYS) {
+            var oversized = source.deepCopy();
+            var rows = oversized.getAsJsonArray(key);
+            var extra = rows.get(0).deepCopy().getAsJsonObject();
+            if (key.equals("zones")) extra.addProperty("name", "overflow");
+            else extra.add("Position", JsonParser.parseString("[70,64,70]"));
+            rows.add(extra);
+            rejects(() -> MapData.read(oversized));
+        }
+        System.out.println("PASS Hardpoint 320 elements, all four native arrays reject max + 1");
     }
 
     private static void require(boolean condition, String label) {

@@ -18,38 +18,30 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Lossless document boundary shared by the old instrument and the V2 provider. */
+/** Keeps the native document intact across deployment, management and bulk checks. */
 public final class HardpointDefinition {
     public static final String ID = "cdpHardpointId";
     public static final List<String> ARRAYS = List.of("redSpawns", "blueSpawns", "dynamicSpawns", "zones");
     private static final String EXIT = "matchEndTeleportPoint";
-    private static final ThreadLocal<JsonObject> LEGACY_BASE = new ThreadLocal<>();
-
     private HardpointDefinition() {}
 
     public static final MapStorageRegistration.DefinitionPolicy POLICY = new MapStorageRegistration.DefinitionPolicy() {
-        // The original 0.11.0b interface has no such method. Keep the same implementation loadable there.
-        public boolean requireUnchangedBatchDefinition() { return true; }
+        @Override public boolean requireUnchangedBatchDefinition() { return true; }
         @Override public void accept(JsonObject definition) { MapData.read(definition); }
         @Override public void preserveExtensions(JsonObject previous, JsonObject encoded) {
-            var baseline = LEGACY_BASE.get();
-            if (baseline != null) {
-                requireSame(baseline, previous);
-                return;
-            }
             // Auto-save and management own neither geometry nor private metadata.
             var expected = previous.deepCopy();
             expected.add("mapName", encoded.get("mapName"));
             if (encoded.has(EXIT)) {
                 var exit = encoded.getAsJsonObject(EXIT);
                 if (expected.has(EXIT)) {
+                    // writeEnd preserves the loaded extensions. Merging an extra disk key here
+                    // would hide an external change from the host's batch comparison.
                     var original = expected.getAsJsonObject(EXIT);
-                    for (String key : original.keySet()) {
-                        if (POINT_KEYS.contains(key)) continue;
-                        if (!exit.has(key)) exit.add(key, original.get(key));
-                        else if (!MapDefinitionComparison.compare(original.get(key), exit.get(key)).matches())
-                            throw new IllegalStateException("Exit extension changed on disk");
-                    }
+                    var proposed = exit.deepCopy();
+                    POINT_KEYS.forEach(original::remove);
+                    POINT_KEYS.forEach(proposed::remove);
+                    requireSame(original, proposed);
                 }
                 expected.add(EXIT, exit);
             } else expected.remove(EXIT);
@@ -62,12 +54,6 @@ public final class HardpointDefinition {
     public static void requireSame(JsonObject expected, JsonObject actual) {
         if (!MapDefinitionComparison.compare(expected, actual).matches())
             throw new IllegalStateException("Hardpoint source changed on disk");
-    }
-
-    static void publishLegacy(MapData previous, Runnable write) {
-        if (LEGACY_BASE.get() != null) throw new IllegalStateException("Nested legacy save");
-        LEGACY_BASE.set(previous.document());
-        try { write.run(); } finally { LEGACY_BASE.remove(); }
     }
 
     // DFU optional fields silently default on malformed values. Validate present fields first.
@@ -158,44 +144,6 @@ public final class HardpointDefinition {
         // metadata or persistent ID from a team spawn belongs to a derived shared point.
         var result = new JsonArray();
         deployment.dynamicSpawns().forEach(point -> result.add(encodePoint(point)));
-        return result;
-    }
-
-    /** Source and destination indices are captured by the original instrument, before mutation. */
-    public record Change(String array, int from, int to) {}
-
-    static MapData legacy(MapData before, MapData after, Change change) {
-        var doc = before.document();
-        String key = change.array();
-        if (EXIT.equals(key)) {
-            writeEnd(doc, after.matchEndTeleportPoint());
-        } else {
-            if (!ARRAYS.contains(key)) throw new IllegalArgumentException("Unknown layer");
-            if (!key.equals("zones") && !doc.has("dynamicSpawns"))
-                doc.add("dynamicSpawns", rows(doc, "dynamicSpawns", before.deployment()));
-            var old = doc.getAsJsonArray(key);
-            var target = after.document().getAsJsonArray(key);
-            var order = new java.util.ArrayList<JsonElement>(old.asList());
-            var row = change.from() < 0 ? new JsonObject() : order.remove(change.from()).getAsJsonObject();
-            if (change.to() >= 0) {
-                var replacement = target.get(change.to()).getAsJsonObject();
-                if (key.equals("zones")) {
-                    var area = row.has("area") ? row.getAsJsonObject("area") : new JsonObject();
-                    area(area, after.zones().get(change.to()).area());
-                    row.add("area", area);
-                    row.add("name", replacement.get("name"));
-                } else {
-                    POINT_KEYS.forEach(row::remove);
-                    replacement.entrySet().forEach(entry -> row.add(entry.getKey(), entry.getValue()));
-                }
-                order.add(change.to(), row);
-            }
-            var updated = new JsonArray();
-            order.forEach(updated::add);
-            doc.add(key, updated);
-        }
-        var result = MapData.read(doc);
-        if (!result.deployment().equals(after.deployment())) throw new IllegalArgumentException("Invalid instrument edit");
         return result;
     }
 }

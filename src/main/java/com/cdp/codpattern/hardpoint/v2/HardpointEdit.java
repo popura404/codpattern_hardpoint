@@ -29,9 +29,13 @@ enum HardpointEdit implements DeploymentWriter, DeploymentValidator {
         if (!previous.mapName().equals(base.room().mapName()) || !previous.levelName().toString().equals(base.dimension())
                 || !elements(previous, base.revision()).equals(base.elements()))
             throw new IllegalArgumentException("Hardpoint baseline mismatch");
-        var source = base.persisted().deepCopy();
-        HardpointDefinition.area(source.getAsJsonObject("areaData"), new AreaData(after.first(), after.second()));
+        var source = previous.document();
+        var area = new AreaData(after.first(), after.second());
+        if (!area.equals(previous.areaData())) HardpointDefinition.area(source.getAsJsonObject("areaData"), area);
         var deployment = previous.deployment();
+        // Resolve the default from the untouched native document, before writing either team.
+        boolean freezeDefault = !source.has("dynamicSpawns") && after.touchedLayers().contains("initial");
+        if (freezeDefault) source.add("dynamicSpawns", HardpointDefinition.rows(source, "dynamicSpawns", deployment));
         for (String array : HardpointDefinition.ARRAYS) {
             var key = new ScopeKey(layer(array), scope(array));
             var old = group(base.elements(), key);
@@ -39,11 +43,7 @@ enum HardpointEdit implements DeploymentWriter, DeploymentValidator {
             boolean touched = after.touchedScopes().contains(key)
                     || after.touchedScopes().isEmpty() && after.touchedLayers().contains(key.layer());
             if (!touched && !old.equals(next)) throw new IllegalArgumentException("Unexpected Hardpoint layer change");
-            // A legacy missing shared array was initialized once when loading. Saving an
-            // initial spawn change must not cause it to be recomputed from new spawns.
-            boolean freezeDefault = array.equals("dynamicSpawns") && !source.has(array)
-                    && after.touchedLayers().contains("initial");
-            if (!touched && !freezeDefault) continue;
+            if (!touched && !(freezeDefault && array.equals("dynamicSpawns"))) continue;
             var rows = HardpointDefinition.rows(source, array, deployment);
             var byId = new HashMap<String, Integer>();
             for (int i = 0; i < old.size(); i++) {
@@ -54,13 +54,16 @@ enum HardpointEdit implements DeploymentWriter, DeploymentValidator {
                 var idx = byId.get(item.id());
                 var original = idx == null ? null : old.get(idx);
                 var row = idx == null ? new JsonObject() : rows.get(idx).getAsJsonObject();
-                if (touched) row.addProperty(HardpointDefinition.ID, item.id());
+                row.addProperty(HardpointDefinition.ID, item.id());
                 if (!item.equals(original)) {
                     if (array.equals("zones")) {
-                        var box = row.has("area") ? row.getAsJsonObject("area") : new JsonObject();
-                        HardpointDefinition.area(box, new AreaData(item.anchors().get("first"), item.anchors().get("second")));
-                        row.add("area", box);
-                        row.addProperty("name", item.fields().get("name").get(0).strip());
+                        if (original == null || !item.anchors().equals(original.anchors())) {
+                            var box = row.has("area") ? row.getAsJsonObject("area") : new JsonObject();
+                            HardpointDefinition.area(box, new AreaData(item.anchors().get("first"), item.anchors().get("second")));
+                            row.add("area", box);
+                        }
+                        if (original == null || !item.fields().equals(original.fields()))
+                            row.addProperty("name", item.fields().get("name").get(0).strip());
                     } else {
                         if (original == null) {
                             row.addProperty("Dimension", base.dimension());
@@ -99,8 +102,9 @@ enum HardpointEdit implements DeploymentWriter, DeploymentValidator {
         var bounds = new AreaData(after.first(), after.second()).getBlockInclusiveAABB();
         for (var item : after.elements()) {
             if (item.layer().equals("zone")) {
-                var name = item.fields().get("name").get(0).strip();
-                if (name.isBlank() || name.length() > 32 || name.codePoints().anyMatch(Character::isISOControl))
+                var raw = item.fields().get("name").get(0);
+                var name = raw.strip();
+                if (!HardpointZone.validName(raw))
                     problems.add(issue("invalid_name", item.id(), "name"));
                 if (!names.add(name.toLowerCase(Locale.ROOT))) problems.add(issue("duplicate_name", item.id(), "name"));
                 var area = HardpointZone.captureArea(new AreaData(item.anchors().get("first"), item.anchors().get("second")));

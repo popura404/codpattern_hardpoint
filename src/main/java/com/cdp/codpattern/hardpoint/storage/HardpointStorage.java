@@ -1,14 +1,11 @@
 package com.cdp.codpattern.hardpoint.storage;
 
 import com.cdp.codpattern.app.match.management.MapNameValidation;
-import com.cdp.codpattern.app.match.management.MapManagementService;
-import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
 import com.cdp.codpattern.app.match.persistence.CommonModeMapData;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.match.persistence.ModeMapMutationProvider;
 import com.cdp.codpattern.compat.fpsmatch.map.FpsMatchMapRegistry;
 import com.cdp.codpattern.config.storage.MapStorageRegistration;
-import com.cdp.codpattern.config.storage.ServerMapStorage;
 import com.cdp.codpattern.hardpoint.HardpointAddon;
 import com.cdp.codpattern.hardpoint.room.HardpointMap;
 import com.google.gson.JsonObject;
@@ -32,13 +29,11 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.stream.Stream;
 
 @Mod.EventBusSubscriber(modid = HardpointAddon.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
@@ -137,14 +132,8 @@ public final class HardpointStorage implements ModeMapMutationProvider {
                 .withReadHandler(HardpointStorage::load)
                 .withWriteHandler(manager -> FpsMatchMapRegistry.listMaps(HardpointAddon.GAME_TYPE)
                         .forEach(map -> manager.saveMapInBatch(HardpointAddon.GAME_TYPE, map.getMapName(),
-                                () -> {
-                                    var snapshot = INSTANCE.capturePayload(map);
-                                    Runnable save = () -> manager.saveData(snapshot, map.getMapName(), true);
-                                    // Original host: compare the full snapshot with the exact document
-                                    // read by its writer. Bulk save must never act as an explicit exit edit.
-                                    if (HardpointAddon.MODE.instrument().isEmpty()) HardpointDefinition.publishLegacy(snapshot, save);
-                                    else save.run();
-                                })))
+                                // Batch saves only compare the projection and leave the original bytes intact.
+                                () -> manager.saveData(INSTANCE.capturePayload(map), map.getMapName(), true))))
                 .build();
         event.registerMapData(MapData.class, new MapStorageRegistration(HardpointAddon.GAME_TYPE, HardpointAddon.MOD_ID,
                 DIRECTORY, List.of(), HardpointDefinition.POLICY, null), holder);
@@ -206,52 +195,16 @@ public final class HardpointStorage implements ModeMapMutationProvider {
 
     @Override
     public void save(BaseMap map, FPSMDataManager manager) {
-        manager.saveData(capturePayload(map), map.getMapName(), true);
+        var payload = capturePayload(map);
+        manager.saveData(payload, map.getMapName(), true);
+        // Publish only after the synchronous write succeeds. A cleared exit no longer
+        // owns private fields that a later, unrelated exit could otherwise inherit.
+        ((HardpointMap) map).installDefinition(payload);
     }
 
     @Override
     public FPSMDataManager.DeleteStatus delete(String mapName, FPSMDataManager manager) {
         return manager.deleteData(MapData.class, mapName);
-    }
-
-    public static boolean editable(HardpointMap map) {
-        return map.isDeploymentEditable()
-                && !ServerMapStorage.get(map.getServerLevel().getServer()).blocked(HardpointAddon.GAME_TYPE)
-                && FpsMatchMapRegistry.findByName(HardpointAddon.GAME_TYPE, map.getMapName()).orElse(null) == map;
-    }
-
-    /** Original host only. Use its management reservation and atomic map writer. */
-    public static void update(ServerPlayer admin, HardpointMap map, UUID expectedVersion, String revision,
-                              HardpointDeployment replacement, HardpointDefinition.Change change) {
-        if (admin == null || !admin.hasPermissions(2) || !admin.isAlive() || !admin.server.isSameThread()
-                || !admin.getMainHandItem().is(com.cdp.codpattern.hardpoint.deploy.HardpointDeploymentTool.ITEM.get()))
-            throw new IllegalStateException(HardpointDeployment.PREFIX + "permission");
-        // Exit points may be marked in another dimension; all arena geometry stays map-local.
-        if (admin.serverLevel() != map.getServerLevel()
-                && !replacement.withEndPoint(map.deployment().endPoint()).equals(map.deployment()))
-            throw new IllegalArgumentException(HardpointDeployment.PREFIX + "dimension");
-        if (HardpointAddon.MODE.instrument().isPresent() || !editable(map) || map.getMapTeams().hasMembers())
-            throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
-        var detail = MapManagementService.detail(admin.server, map.roomId()).orElseThrow();
-        boolean pending = RoomTerminationService.get(admin.server).progress(map.roomId()).offlinePending() > 0;
-        if (!MapManagementService.editBlockedReason(admin.server, map.roomId(), detail.summary().status(), pending).isEmpty())
-            throw new IllegalStateException(HardpointDeployment.PREFIX + "locked");
-        if (!map.deploymentVersion().equals(expectedVersion) || revision.isBlank()
-                || !revision.equals(MapManagementService.revision(admin.server, map.roomId())))
-            throw new IllegalStateException(HardpointDeployment.PREFIX + "stale");
-        replacement.validateChange(map, map.deployment());
-        if (replacement.equals(map.deployment())) return;
-
-        var previous = INSTANCE.capturePayload(map);
-        var next = HardpointDefinition.legacy(previous, data(map, replacement), change);
-        try (var ignored = ServerMapStorage.get(admin.server).beginManagement(HardpointAddon.GAME_TYPE)) {
-            HardpointDefinition.publishLegacy(previous, () ->
-                    FPSMCore.getInstance().getFPSMDataManager().saveData(next, map.getMapName(), true));
-            map.installDefinition(next);
-        } catch (RuntimeException failure) {
-            throw new IllegalStateException(HardpointDeployment.PREFIX + "save_failed", failure);
-        }
-        map.syncToClient();
     }
 
     private static MapData data(HardpointMap map, HardpointDeployment config) {

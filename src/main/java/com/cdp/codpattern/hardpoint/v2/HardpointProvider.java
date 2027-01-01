@@ -8,25 +8,22 @@ import com.cdp.codpattern.hardpoint.room.HardpointMap;
 import com.cdp.codpattern.hardpoint.storage.*;
 import com.google.gson.JsonObject;
 import com.phasetranscrystal.fpsmatch.core.data.SpawnPointData;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.InteractionHand;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-enum HardpointProvider implements DeploymentProvider, DeploymentReader {
+public enum HardpointProvider implements DeploymentProvider, DeploymentReader {
     INSTANCE;
 
-    static final ResourceLocation TOOL = ResourceLocation.fromNamespaceAndPath(HardpointAddon.MOD_ID, "deployment_tool");
-    private static final Set<Access> ACCESS = EnumSet.allOf(Access.class);
     private static final DeploymentDescriptor DESCRIPTOR = new DeploymentDescriptor(
             HardpointAddon.GAME_TYPE, ResourceLocation.fromNamespaceAndPath(HardpointAddon.MOD_ID, "hardpoint"),
             1, true, true, List.of(
                     spawns("initial", Scope.TEAM, List.of("red", "blue"), HardpointDeployment.MAX_SPAWNS),
                     spawns("dynamic", Scope.SHARED, List.of("shared"), HardpointDeployment.MAX_SPAWNS * 2),
-                    hills()), ACCESS,
-            List.of(new DeploymentToolBinding(TOOL, TOOL, Set.of(InteractionHand.MAIN_HAND), ACCESS)));
+                    hills()), EnumSet.of(Access.READ, Access.CREATE, Access.SAVE, Access.RESIZE));
 
     private static Layer spawns(String id, Scope scope, List<String> teams, int max) {
         return new Layer("spawns", id, scope, teams, Shape.POINT, Cardinality.MANY, max,
@@ -43,7 +40,7 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
                 Cardinality.ORDERED, HardpointDeployment.MAX_ZONES, anchors,
                 List.of(new Field("name", Kind.TEXT, true, "", 1, 32, List.of(), "")),
                 EnumSet.of(Action.ADD, Action.MOVE, Action.EDIT, Action.DELETE, Action.REORDER, Action.CLEAR),
-                "zones", "");
+                "zones", "", "", BoxHeight.EXTEND_FLAT_UP);
     }
 
     @Override public DeploymentDescriptor descriptor() { return DESCRIPTOR; }
@@ -53,9 +50,12 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
 
     @Override public DeploymentPickPolicy picking() {
         return (level, layer, anchor, pos, hit) -> {
-            if (layer.shape() == Shape.POINT && level instanceof net.minecraft.server.level.ServerLevel server
-                    && !HardpointDeployment.isSafeAt(server, new SpawnPointData(server.dimension(), pos, 0, 0)))
-                return "unsafe";
+            if (layer.shape() == Shape.POINT && level instanceof net.minecraft.server.level.ServerLevel server) {
+                if (server.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null)
+                    return "unloaded";
+                if (!HardpointDeployment.isSafeAt(server, new SpawnPointData(server.dimension(), pos, 0, 0)))
+                    return "unsafe";
+            }
             return "";
         };
     }
@@ -73,8 +73,7 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
                 new DeploymentSummary.Count("initial", "blue", data.blueSpawns().size()),
                 new DeploymentSummary.Count("dynamic", "shared", data.dynamicSpawns().size()),
                 new DeploymentSummary.Count("zone", "global", data.zones().size())),
-                // Opening a detail page must not load chunks. Start and the instrument's
-                // explicit validation command still perform full terrain safety checks.
+                // Keep the overview independent of chunk loading. Start checks the actual terrain.
                 data.missing().isEmpty() ? "ready" : "not_ready");
     }
 
@@ -119,9 +118,10 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
     static Element element(HardpointDeployment deployment, String array, int row, String id) {
         if (array.equals("zones")) {
             var zone = deployment.zones().get(row);
-            return new Element(id, "zone", "global",
-                    Map.of("first", zone.area().pos1(), "second", zone.area().pos2()),
-                    0, 0, Map.of("name", List.of(zone.name())));
+            var corners = new LinkedHashMap<String, BlockPos>();
+            corners.put("first", zone.area().pos1());
+            corners.put("second", zone.area().pos2());
+            return new Element(id, "zone", "global", corners, 0, 0, Map.of("name", List.of(zone.name())));
         }
         var point = switch (array) {
             case "redSpawns" -> deployment.redSpawns().get(row);
@@ -129,7 +129,7 @@ enum HardpointProvider implements DeploymentProvider, DeploymentReader {
             case "dynamicSpawns" -> deployment.dynamicSpawns().get(row);
             default -> throw new IllegalArgumentException("Unknown Hardpoint array");
         };
-        // Old instruments stored unbounded player yaw. Keep the original number unless edited.
+        // Old maps stored unbounded player yaw. Keep the original number unless edited.
         return new Element(id, layer(array), scope(array), Map.of("pos", point.getPosition()),
                 Math.abs(point.getYaw()) <= 360 ? point.getYaw() : Mth.wrapDegrees(point.getYaw()),
                 Mth.clamp(point.getPitch(), -90, 90), Map.of());

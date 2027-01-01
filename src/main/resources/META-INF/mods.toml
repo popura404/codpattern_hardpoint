@@ -6,7 +6,7 @@ license="GPL-3.0-only"
 modId="codpattern_hardpoint"
 version="${mod_version}"
 displayName="COD Pattern Hardpoint"
-description='''Team Hardpoint matches with map-defined objective zones for COD Pattern.'''
+description='''Team Hardpoint matches with ordered objectives and shared respawns in COD Pattern's unified map editor.'''
 
 [[dependencies.codpattern_hardpoint]]
 modId="forge"

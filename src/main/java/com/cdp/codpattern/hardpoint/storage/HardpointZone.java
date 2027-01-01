@@ -18,10 +18,16 @@ public record HardpointZone(String name, AreaData area) {
     ).apply(i, HardpointZone::new));
 
     public HardpointZone {
-        name = name.strip();
-        if (name.isEmpty() || name.length() > 32 || name.codePoints().anyMatch(Character::isISOControl))
+        if (!validName(name))
             throw new IllegalArgumentException(HardpointDeployment.PREFIX + "invalid_name");
+        name = name.strip();
         area = new AreaData(area.pos1().immutable(), area.pos2().immutable());
+    }
+
+    public static boolean validName(String raw) {
+        var name = raw.strip();
+        return !name.isEmpty() && name.length() <= 32
+                && raw.codePoints().noneMatch(Character::isISOControl);
     }
 
     public boolean contains(BlockPos pos) { return contains(Vec3.atCenterOf(pos)); }

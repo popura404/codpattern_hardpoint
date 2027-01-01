@@ -66,7 +66,7 @@ public final class HardpointHud {
                 if ("red".equals(team) || "blue".equals(team)) {
                     coreHud.renderSharedPlayerScreenEffects(gui, partialTick, width, height);
                     coreHud.renderSharedPlayerStatusHud(gui, mc.font, width, height, teamName(team), "red".equals(team) ? RED : BLUE);
-                    HardpointThrowables.render(gui, mc.font, width, height, mc.player);
+                    coreHud.renderSharedThrowableSlots(gui, mc.font, width, height);
                 }
             }
             if (opening) {

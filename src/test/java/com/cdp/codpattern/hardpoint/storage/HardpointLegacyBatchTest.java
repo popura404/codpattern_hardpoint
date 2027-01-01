@@ -12,7 +12,7 @@ public final class HardpointLegacyBatchTest {
 
     public static void verify(JsonObject initial) {
         if (!HardpointDefinition.POLICY.requireUnchangedBatchDefinition())
-            throw new AssertionError("Batch protection is disabled on the extended host");
+            throw new AssertionError("Batch protection is disabled");
         var registration = new MapStorageRegistration("hardpoint", "codpattern_hardpoint", "hardpoint",
                 List.of(), HardpointDefinition.POLICY, null);
         var absent = initial.deepCopy();
@@ -25,15 +25,16 @@ public final class HardpointLegacyBatchTest {
             var snapshot = MapData.read(state);
             for (var disk : List.of(initial, absent, moved, changed)) {
                 try {
-                    HardpointDefinition.publishLegacy(snapshot, () -> registration.prepareDefinition(
-                            snapshot.mapName(), disk, snapshot.document()));
-                    if (disk != state) throw new AssertionError("Legacy bulk save accepted external exit edits");
+                    var candidate = registration.prepareDefinition(snapshot.mapName(), disk, snapshot.document());
+                    // Compare both round-tripped documents just like the host's opted-in bulk writer.
+                    HardpointDefinition.requireSame(MapData.read(disk).document(), MapData.read(candidate).document());
+                    if (disk != state) throw new AssertionError("Bulk save accepted external exit edits");
                 } catch (IllegalStateException conflict) {
                     if (disk == state || !"Hardpoint source changed on disk".equals(conflict.getMessage())) throw conflict;
                 }
             }
         }
-        // Even after rejection, normal management writes must not inherit the bulk guard.
+        // The independent management path may still move, clear and set the destination.
         HardpointDefinition.requireSame(moved, registration.prepareDefinition("test", initial, moved));
         HardpointDefinition.requireSame(absent, registration.prepareDefinition("test", moved, absent));
         HardpointDefinition.requireSame(initial, registration.prepareDefinition("test", absent, initial));

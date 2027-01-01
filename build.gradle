@@ -1,3 +1,4 @@
+import java.nio.file.Files
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.jar.JarFile
@@ -11,11 +12,13 @@ group = 'com.cdp.codpattern.hardpoint'
 version = mod_version
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
+def gameTestDir = project.file(findProperty('gameTestRunDir') ?: "build/deployment-qa/${UUID.randomUUID()}")
+def testStage = findProperty('hardpointTestStage') ?: 'full'
 minecraft {
     mappings channel: 'parchment', version: '2023.09.03-1.20.1'
     runs {
         configureEach {
-            workingDirectory project.file(findProperty('deploymentRunDir') ?: "build/hardpoint-qa/${name}")
+            workingDirectory project.file(findProperty('deploymentRunDir') ?: "build/deployment-qa/${name}-${UUID.randomUUID()}")
             property 'mixin.env.remapRefMap', 'true'
             property 'mixin.env.refMapRemappingFile', layout.buildDirectory.file('createSrgToMcp/output.srg').get().asFile.absolutePath
             arg '-mixin.config=codpattern_hardpoint.mixins.json'
@@ -26,15 +29,23 @@ minecraft {
         client { }
         server { args '--nogui' }
         gameTestServer {
-            workingDirectory project.file(findProperty('gameTestRunDir') ?: 'build/hardpoint-qa/gametest')
-            jvmArgs '--add-modules=jdk.random', '-Xmx1408m', '-XX:ActiveProcessorCount=3'
+            workingDirectory gameTestDir
+            jvmArgs '--add-modules=jdk.random', '-Xmx1280m', '-XX:ActiveProcessorCount=2',
+                    '-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC'
             property 'forge.enabledGameTestNamespaces', 'codpattern_hardpoint'
-            property 'hardpoint.test.original', project.hasProperty('testOriginal').toString()
+            property 'hardpoint.test.stage', testStage
+            mods {
+                codpattern_hardpoint { source sourceSets.test }
+            }
         }
     }
 }
 
-def coreJar = file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-${codpattern_commit.take(7)}/candidate/codpattern-${codpattern_version}.jar")
+if (hasProperty('testOriginal') || hasProperty('baselineJar'))
+    throw new GradleException('Hardpoint 0.2 requires the unified deployment API. Use an old checkout for original-host tests.')
+if (!findProperty('codpatternJar'))
+    throw new GradleException("Supply -PcodpatternJar=<full COD Pattern ${codpattern_version} distribution JAR>")
+def coreJar = file(property('codpatternJar'))
 def verifyHost = { File coreJarFile, expected256, expected512 ->
     if (!coreJarFile.isFile()) throw new GradleException("Supply the full CodPattern ${codpattern_version} distribution with -PcodpatternJar=... (missing ${coreJarFile})")
     new JarFile(coreJarFile).withCloseable { jar ->
@@ -54,14 +65,6 @@ def verifyHost = { File coreJarFile, expected256, expected512 ->
     }
 }
 verifyHost(coreJar, codpattern_sha256, codpattern_sha512)
-def original = hasProperty('baselineJar') ? file(property('baselineJar')) : null
-def originalGame = hasProperty('testOriginal')
-def originalHash = '270c9c2499151e9486e51a025f6feed9781f83bf827a23d7d0165a6388937713'
-if (original) verifyHost(original, originalHash,
-        '062a60d8fe95ae743243fe49b219aedb31f80ec9402f5f57db93b178d43f9ca34ad84f6e57fe9a3c07d0aaa05db59f9ab0786b1398c0c1ad2664d69969c45dc2')
-if (originalGame && (!original || !gradle.startParameter.taskNames.every {
-    it.tokenize(':').last() in ['runGameTestServer', 'runServer', 'runClient']
-})) throw new GradleException('-PtestOriginal requires -PbaselineJar and an isolated run task')
 // Independent remap target prevents two add-ons writing the same ForgeGradle cache entry in parallel.
 def hostCoordinate = "${codpattern_version}-${codpattern_sha256.take(32)}"
 repositories {
@@ -76,23 +79,33 @@ repositories {
         filter { includeModule 'local.hardpoint', 'cod-pattern' }
     }
     maven { url = 'https://www.cursemaven.com'; content { includeGroup 'curse.maven' } }
-    if (originalGame) exclusiveContent {
-        forRepository { repositories.ivy {
-            name = 'originalCodPattern'
-            url = original.parentFile.toURI()
-            patternLayout { artifact original.name }
-            metadataSources { artifact() }
-        } }
-        forRepositories(fg.repository)
-        filter { includeModule 'local.hardpoint', 'cod-original' }
-    }
 }
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.4.0'
-    add(originalGame ? 'compileOnly' : 'implementation', fg.deobf("local.hardpoint:cod-pattern:${hostCoordinate}"))
-    if (originalGame) runtimeOnly fg.deobf("local.hardpoint:cod-original:${codpattern_version}-${originalHash.take(32)}")
+    implementation fg.deobf("local.hardpoint:cod-pattern:${hostCoordinate}")
     implementation fg.deobf('curse.maven:timeless-and-classics-zero-1028108:6654541-sources-6654543')
+}
+
+tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    dependsOn testClasses
+    doLast {
+        def log = new File(gameTestDir, 'logs/latest.log')
+        def output = log.getText('UTF-8')
+        def markers = ['Hardpoint passed:', 'PASS Hardpoint T01', 'PASS Hardpoint T03', 'PASS Hardpoint T05',
+                       'PASS Hardpoint unchanged after duplicate_name a.name', 'PASS Hardpoint unchanged after duplicate_spawn b1.pos',
+                       "PASS Hardpoint legacy stage=${testStage} maps=2", 'durable receipts', 'PASS Hardpoint 320 elements',
+                       'PASS Hardpoint T07', 'PASS Hardpoint queued edit blocked by vote and active room',
+                       'PASS Hardpoint exit baseline, failed write, nine stale operations preserve external points',
+                       'PASS Hardpoint batch preserves baseline and bytes after move, clear and replacement',
+                       "PASS Hardpoint distant vote stage=${testStage} cold=${testStage == 'resume'} PLAYING and recovery, initial and shared chunks",
+                       '5 GAME TESTS COMPLETE', 'All 5 required tests passed']
+        if (testStage != 'resume') markers.addAll(['PASS Hardpoint external conflict', 'PASS Hardpoint expected bulk conflict'])
+        markers.each { marker ->
+            if (!output.contains(marker))
+                throw new GradleException("Missing Hardpoint GameTest result '${marker}' in ${gameTestDir}")
+        }
+    }
 }
 
 tasks.named('processResources', ProcessResources) {
@@ -104,11 +117,16 @@ tasks.named('processResources', ProcessResources) {
 
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 tasks.withType(JavaExec).matching { it.name.startsWith('checkHardpoint') }.configureEach {
+    def checkDir = layout.buildDirectory.dir("deployment-qa/${name}-${UUID.randomUUID()}").get().asFile
+    workingDir checkDir
+    doFirst { Files.createDirectories(checkDir.toPath()) }
     maxHeapSize = '512m'
-    jvmArgs '-XX:ActiveProcessorCount=2'
+    jvmArgs '-XX:ActiveProcessorCount=2', '-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC'
 }
 tasks.named('jar') {
     exclude '**/*GameTests*.class', 'data/codpattern_hardpoint/structures/empty.nbt'
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
     manifest.attributes('MixinConfigs': 'codpattern_hardpoint.mixins.json')
     finalizedBy 'reobfJar'
 }
@@ -122,14 +140,12 @@ tasks.register('checkHardpointRules', JavaExec) {
 tasks.register('checkHardpointMinimap', JavaExec) {
     group = 'verification'
     dependsOn testClasses
-    workingDir layout.buildDirectory.get().asFile
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.cdp.codpattern.hardpoint.client.HardpointMinimapTest'
 }
 tasks.register('checkHardpointDefinition', JavaExec) {
     group = 'verification'
     dependsOn testClasses
-    workingDir layout.buildDirectory.get().asFile
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.cdp.codpattern.hardpoint.v2.HardpointDefinitionTest'
 }
@@ -143,32 +159,46 @@ tasks.register('checkHardpointPackage') {
     doLast {
         new JarFile(artifact.get().asFile).withCloseable { jar ->
             def content = { name -> jar.getInputStream(jar.getEntry(name)).withCloseable { it.getText('UTF-8') } }
-            def dependency = content('META-INF/mods.toml').split(/\[\[dependencies\./).find { it.contains('modId="codpattern"') }
-            ['versionRange="[0.11.0b,)"', 'mandatory=true', 'ordering="AFTER"', 'side="BOTH"'].each { field ->
+            def manifest = content('META-INF/mods.toml')
+            if (!manifest.contains('modId="codpattern_hardpoint"') || !manifest.contains("version=\"${mod_version}\""))
+                throw new GradleException("Incorrect Hardpoint identity or version in distribution")
+            def dependency = manifest.split(/\[\[dependencies\./).find { it.contains('modId="codpattern"') }
+            ['versionRange="[1.0.1,)"', 'mandatory=true', 'ordering="AFTER"', 'side="BOTH"'].each { field ->
                 if (!dependency?.contains(field)) throw new GradleException("Missing distribution dependency: $field")
             }
-            if (jar.entries().any { it.name.contains('GameTests') || it.name.endsWith('/structures/empty.nbt') }
-                    || !jar.getEntry('com/cdp/codpattern/hardpoint/v2/HardpointV2.class'))
+            if (jar.entries().any {
+                def path = it.name
+                path.contains('GameTests') || path.endsWith('/structures/empty.nbt') ||
+                    path.contains('/hardpoint/deploy/') || path.endsWith('/HardpointV2.class') ||
+                    path.endsWith('/HardpointThrowables.class') ||
+                    path.contains('deployment_tool') || path.endsWith('.jar') ||
+                    path.endsWith('.class') && !path.startsWith('com/cdp/codpattern/hardpoint/')
+            })
                 throw new GradleException('Invalid Hardpoint distribution contents')
+            ['HardpointAddon', 'HardpointModeModule', 'v2/HardpointProvider', 'v2/HardpointEdit',
+             'storage/HardpointDeployment', 'storage/HardpointStorage'].each { name ->
+                if (!jar.getEntry("com/cdp/codpattern/hardpoint/${name}.class"))
+                    throw new GradleException("Missing Hardpoint class: $name")
+            }
+            jar.entries().findAll { it.name.endsWith('.class') }.each { entry ->
+                def bytes = jar.getInputStream(entry).withCloseable { it.getText('ISO-8859-1') }
+                if (['DeploymentToolBinding', 'ModeHeldToolPreviewContributor', 'deployment_tool',
+                     'HardpointInstrument', 'publishLegacy', 'toolPoint'].any { bytes.contains(it) })
+                    throw new GradleException("Obsolete deployment reference in ${entry.name}")
+            }
             def languages = ['en_us', 'zh_cn', 'zh_tw', 'ja_jp'].collect { locale ->
                 def strings = new groovy.json.JsonSlurper().parseText(content("assets/codpattern_hardpoint/lang/${locale}.json"))
+                if (strings['deployment.codpattern_hardpoint.hardpoint.zone.ordinal'] != 'P%s' ||
+                        strings.containsKey('item.codpattern_hardpoint.deployment_tool'))
+                    throw new GradleException("Wrong deployment translations for $locale")
                 strings.collectEntries { key, value ->
                     if (!value?.trim()) throw new GradleException("Empty translation $locale.$key")
                     [key, value.findAll(/%(?:[0-9]+\$)?[sd]/).sort()]
                 }
             }
             if (!languages.every { it == languages.first() }) throw new GradleException('Mismatched translation keys or arguments')
-            logger.lifecycle("Hardpoint package: CodPattern >=0.11.0b, V2 bridge, no fixtures, 4 locales x ${languages.first().size()} keys")
+            logger.lifecycle("Hardpoint package: CodPattern >=1.0.1, unified deployment, no fixtures, 4 locales x ${languages.first().size()} keys")
         }
     }
 }
 tasks.named('check') { dependsOn 'checkHardpointPackage' }
-
-if (original) {
-    def compileBaseline = tasks.register('compileHardpointBaseline', JavaCompile) {
-        source = fileTree('src/main/java') { exclude '**/v2/**', '**/*GameTests*.java' }
-        classpath = sourceSets.main.compileClasspath.filter { !it.name.startsWith('cod-pattern-') } + files(original)
-        destinationDirectory = layout.buildDirectory.dir('classes/java/v1')
-    }
-    tasks.named('check') { dependsOn compileBaseline }
-}
